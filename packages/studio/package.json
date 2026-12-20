@@ -1,0 +1,41 @@
+{
+  "name": "@voxsplit/score-studio",
+  "version": "0.1.0-alpha.1",
+  "private": true,
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE",
+    "licenses"
+  ],
+  "sideEffects": [
+    "*.css"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./style.css": "./dist/style.css",
+    "./render": {
+      "types": "./dist/render.d.ts",
+      "import": "./dist/render.js"
+    },
+    "./io": "./dist/io.js",
+    "./catalog": "./dist/markCatalog.js"
+  },
+  "dependencies": {
+    "@voxsplit/score-core": "0.1.0-alpha.1",
+    "@voxsplit/score-react": "0.1.0-alpha.1",
+    "tone": "15.1.22",
+    "fflate": "0.8.3",
+    "jspdf": "4.2.1",
+    "@coderline/alphatab": "1.9.0"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}
