@@ -1,4 +1,4 @@
-import { lessons } from '../docs/site/manual.mjs'
+import { handbook } from './handbook.mjs'
 import { catalog } from '../docs/site/catalog.mjs'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -76,30 +76,7 @@ for (const zh of [false, true]) {
   const group = (title, links) => `<details open><summary>${title}</summary>${links}</details>`
   const pages = (ids) => ids.map((id) => link(id, names[id])).join('')
   const guideTitle = t('Editor guide', '编辑器使用指南')
-  const chapters = lessons.map(([id, ...pairs]) => ({
-    id, text: pairs.filter((_, i) => i % 2 === (zh ? 0 : 1)),
-  }))
-  const chapterLinks = (items) => items.map(({id, text}) => link(id, text[0])).join('')
-  const chapterNav = [
-    [guideTitle, 0, 3],
-    [t('Entering music', '音符与乐器'), 3, 11],
-    [t('Editing and layout', '编辑与排版'), 11, 17],
-    [t('Output and help', '导出与帮助'), 17, 20],
-  ].map(([title, start, end]) => group(title, chapterLinks(chapters.slice(start, end)))).join('')
-  const example = `<figure class="exercise"><figcaption>${t('Two bars in C · 4/4', '两小节练习 · 1=C　4/4')}</figcaption>
-    <div>${[...'12345321'].map((n,i) => `<span><b>${n}</b><kbd>${'ASDFGDSA'[i]}</kbd></span>`).join('')}</div>
-    <small>${t('Press 3 first. Read the notes above each key.', '先按 3 选择四分音符。上排是谱面，下排是对应按键。')}</small></figure>`
-  const lookup = `<div class="lesson-search"><input id="lesson-query" type="search" aria-label="${guideTitle}" placeholder="${t('Search lessons…', '搜索弱起、跨行、歌词…')}"><div id="lesson-results" aria-live="polite"></div></div>`
-  const manual = chapters.map(({id, text:[title, ...steps]}, index) =>
-    `<section id="${id}" class="lesson"><div class="badges"><a href="#editor">${guideTitle}</a><span>${index+1} / ${chapters.length}</span></div>
-    <h1>${title}</h1>${id === 'editor' ? lookup : ''}
-    ${steps.map((step,i) => `<div class="step"><b>${i+1}</b><p>${esc(step)}</p></div>${id === 'editor' && i === 1 ? example : ''}`).join('')}
-    ${id === 'editor' ? `<h2>${t('Explore by task','按任务查找')}</h2><div class="lesson-list">${chapterLinks(chapters.slice(1))}</div>` : ''}
-    <div class="lesson-links"><a href="#editor">${t('All lessons','全部教程')}</a><a href="#symbols">${names.symbols}</a><a href="#start">${t('SDK integration','SDK 接入')}</a></div></section>`
-  ).join('')
-  const md = ['# VoxSplit Score · ' + guideTitle, ...chapters.map(({id, text:[title,...steps]}) =>
-    '## [' + title + '](' + base + path + '#' + id + ')\n\n' + steps.map((step,i) => (i+1) + '. ' + step).join('\n'))]
-  writeFileSync(zh ? 'docs/editor.zh-CN.md' : 'docs/editor.md', md.join('\n\n') + '\n')
+  const {chapterNav,manual} = handbook({zh,t,esc,link,group,dir,base,path})
   const nav =
     group(t('Get started', '开发接入'), pages(['start', 'core', 'lite', 'studio', 'render', 'saving'])) +
     group(

@@ -144,6 +144,10 @@ function route() {
   let target = $(location.hash.slice(1))
   if (!target?.closest('main section')) target = $('start')
   current = target.closest('section')
+  const lessonPage = current.classList.contains('lesson')
+  document.body.classList.toggle('reading', lessonPage)
+  document.querySelector('.brand').href = lessonPage ? '#editor' : '#start'
+  document.querySelector('.brand span').textContent = lessonPage ? (zh ? '制谱指南' : 'Score Guide') : 'Score SDK'
   const searchLabel = current.classList.contains('lesson') ? (zh ? '搜索教程' : 'Search guides') : (zh ? '搜索接口' : 'Search APIs')
   $('find').querySelector('span').textContent = searchLabel
   $('find').setAttribute('aria-label', searchLabel)
@@ -224,8 +228,22 @@ query.oninput = () => {
   if (!q) return
   for (const lesson of document.querySelectorAll('.lesson')) {
     const title = lesson.querySelector('h1').textContent
-    const text = [title, ...Array.from(lesson.querySelectorAll('.step'), el => el.textContent)].join(' ')
+    const text = [title, ...Array.from(lesson.querySelectorAll('.step,th,td,figcaption,h2'), el => el.textContent)].join(' ')
     if (text.toLowerCase().includes(q)) matches.append(jump(lesson, title))
   }
   if (!matches.children.length) matches.textContent = zh ? '没有匹配的教程，请试试其他关键词。' : 'No lessons found. Try another keyword.'
 }
+
+const zoom = $('zoom')
+for (const button of document.querySelectorAll('.screen button')) {
+  button.onclick = () => {
+    const photo = button.querySelector('img')
+    const enlarged = zoom.querySelector('img')
+    enlarged.src = photo.src
+    enlarged.alt = photo.alt
+    zoom.querySelector('p').textContent = photo.alt
+    zoom.showModal()
+    zoom.scrollTop = zoom.scrollLeft = 0
+  }
+}
+zoom.onclick = e => { if (e.target === zoom || e.target.tagName === 'IMG') zoom.close() }

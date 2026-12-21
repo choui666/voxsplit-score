@@ -602,3 +602,42 @@ article pre {
 .lesson-list a,#lesson-results a {display:block;border-bottom:1px solid var(--edge);padding:9px 0}
 .lesson-search input {width:100%;font:inherit;background:white;margin-bottom:6px}
 #lesson-results {max-height:40vh;overflow:auto}
+
+.lesson h1 {font-size:clamp(28px,3vw,38px);line-height:1.32}
+.lesson h2 {font-size:21px;margin:32px 0 14px;letter-spacing:0;line-height:1.45}
+.lesson .step {display:block;margin:0 0 16px}
+.lesson .step b {display:inline-block;width:28px;font-size:16px;line-height:28px;margin-right:4px;vertical-align:2px}
+.lesson .badges {color:var(--muted);font-size:14px;flex-wrap:wrap;gap:9px}
+.lesson-search input {margin:18px 0 6px;padding:11px 14px}
+.fast-links,.manual-index {display:flex;flex-wrap:wrap;gap:8px}
+.fast-links a {padding:4px 10px;background:#f5f2ff;color:#5533a1;border-radius:6px;font-size:14px}
+.manual-index {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px}
+.manual-index div {padding:15px;border:1px solid var(--edge);border-radius:12px}
+.manual-index a {display:block;padding:4px 0;font-size:15px}
+.manual-index strong {display:block;margin-bottom:8px}
+.screen {margin:16px 0 26px;background:#f6f7fa;border:1px solid var(--edge);border-radius:12px;overflow:hidden}
+.screen button,.screen button:hover {display:block;width:100%;padding:12px;cursor:zoom-in;background:none}
+.screen img {display:block;max-width:100%;height:auto;max-height:490px;object-fit:contain;margin:auto;border-radius:5px}
+.screen figcaption {background:white;padding:10px 14px;font-size:14px;color:var(--muted);border-top:1px solid var(--edge)}
+.screen small {white-space:nowrap;color:var(--purple);font-size:13px}
+.table-frame {border:1px solid var(--edge);border-radius:12px;overflow:hidden}
+.lesson table {border-collapse:collapse;width:100%;text-align:left;font-size:15px;table-layout:fixed}
+.lesson th,.lesson td {padding:12px 15px;overflow-wrap:anywhere;vertical-align:top}
+.lesson th:first-child {width:39%}
+.lesson thead {background:#f2effa;color:#503997}
+.lesson tbody th {font-weight:550}
+.lesson tbody tr {border-top:1px solid var(--edge)}
+.lesson tbody tr:nth-child(even) {background:#fafafc}
+.lesson table kbd {display:inline-block;margin:1px;padding:1px 6px;font:600 13px/1.6 ui-monospace,monospace;background:white;color:#3f3463;border:1px solid #d7d1e6;box-shadow:0 1px 0 #ded9e9}
+#zoom {border:0;border-radius:12px;max-width:96vw;max-height:94dvh;padding:12px;color:var(--ink)}
+#zoom::backdrop {background:#100c20ba}
+#zoom form {position:sticky;top:0;text-align:right;left:0;margin-bottom:8px}
+#zoom img {display:block;cursor:zoom-out;max-width:none;height:auto}
+#zoom p {position:sticky;left:0;max-width:min(85vw,700px);font-size:14px;margin-top:10px}
+body:has(#zoom[open]) {overflow:hidden}
+@media(max-width:600px){
+ .lesson th,.lesson td {padding:10px 8px;font-size:14px}
+ .lesson h2 {font-size:19px}
+ .screen button {padding:6px}
+ .lesson .badges {font-size:12px}
+}

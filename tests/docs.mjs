@@ -6,6 +6,10 @@ import { join } from 'node:path'
 const base = process.env.DOCS_ROOT || 'apps/playground/public'
 const server = createServer((req, res) => {
   const path = new URL(req.url, 'http://127.0.0.1').pathname
+  if (/^\/developers\/score-images\/[a-z-]+\.png$/.test(path) && existsSync(join(base,path))) {
+    res.writeHead(200, { 'Content-Type':'image/png' })
+    return res.end(readFileSync(join(base,path)))
+  }
   if (
     !['/developers/score', '/zh-CN/developers/score', '/music'].includes(path) ||
     !existsSync(join(base, path + '.html'))
@@ -124,6 +128,25 @@ try {
       }
       return Math.abs(center('kbd') - center('b')) < 1
     })))
+    assert.equal(await page.locator('.lesson table').count(), 20)
+    assert.equal(await page.locator('#tree details:not([hidden])').count(), 6)
+    for (const locale of ['/zh-CN', '']) {
+      await page.goto(origin + locale + '/developers/score#shortcuts')
+      await page.waitForSelector('#shortcuts:visible')
+      await page.screenshot({ path: 'artifacts/docs/keys-' + (locale ? 'zh-' : 'en-') + width + '.png' })
+      await page.click('#shortcuts .screen button')
+      await page.waitForSelector('#zoom[open] img')
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('#zoom:not([open])', {state:'attached'})
+      assert.ok(await page.evaluate(async () => {
+        const lessons = [...document.querySelectorAll('.lesson')]
+        if (lessons.some(el => !el.querySelector('.screen') || !el.querySelector('tbody'))) return false
+        const urls = new Set(lessons.flatMap(el => [...el.querySelectorAll('img')].map(img => img.src)))
+        await Promise.all([...urls].map(src => { const img = new Image(); img.src = src; return img.decode() }))
+        return urls.size === 31
+      }))
+    }
+    await page.goto(origin + '/zh-CN/developers/score#editor')
     await page.fill('#lesson-query', '弱起')
     await page.click('#lesson-results a[href="#meter"]')
     await page.waitForSelector('#meter:visible')
