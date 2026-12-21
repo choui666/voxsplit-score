@@ -144,15 +144,22 @@ function route() {
   let target = $(location.hash.slice(1))
   if (!target?.closest('main section')) target = $('start')
   current = target.closest('section')
+  const searchLabel = current.classList.contains('lesson') ? (zh ? '搜索教程' : 'Search guides') : (zh ? '搜索接口' : 'Search APIs')
+  $('find').querySelector('span').textContent = searchLabel
+  $('find').setAttribute('aria-label', searchLabel)
   for (const section of sections) section.hidden = section !== current
   const index = links.findIndex((a) => anchor(a) === current)
   const selected = links[index]
   for (const a of links) a.classList.toggle('active', a === selected)
   selected.parentElement.open = true
+  for (const group of $('tree').querySelectorAll('details')) {
+    group.hidden = current.classList.contains('lesson') && !anchor(group.querySelector('a')).classList.contains('lesson')
+  }
+  if (current.id === 'editor' || current.id === 'start') $('tree').scrollTop = 0
   const box = selected.getBoundingClientRect()
   if (box.top < 70 || box.bottom > innerHeight) $('tree').scrollTop += box.top - innerHeight / 2
   const pager = []
-  if (index) pager.push(jump(anchor(links[index - 1]), '← ' + links[index - 1].firstChild.textContent))
+  if (index && current.id !== 'editor') pager.push(jump(anchor(links[index - 1]), '← ' + links[index - 1].firstChild.textContent))
   if (index < links.length - 1)
     pager.push(jump(anchor(links[index + 1]), links[index + 1].firstChild.textContent + ' →'))
   $('pager').replaceChildren(...pager)
@@ -173,6 +180,13 @@ $('tree').onclick = (e) => {
 }
 function find() {
   menu(false)
+  if (current.classList.contains('lesson')) {
+    location.hash = 'editor'
+    route()
+    query.focus()
+    query.select()
+    return
+  }
   if (location.hash !== '#api') location.hash = 'api'
   route()
   api.focus()
@@ -201,3 +215,17 @@ document.querySelectorAll('.codehead button').forEach((button) => {
     setTimeout(() => (button.textContent = zh ? '复制' : 'Copy'), 1800)
   }
 })
+
+const query = $('lesson-query')
+const matches = $('lesson-results')
+query.oninput = () => {
+  const q = query.value.trim().toLowerCase()
+  matches.replaceChildren()
+  if (!q) return
+  for (const lesson of document.querySelectorAll('.lesson')) {
+    const title = lesson.querySelector('h1').textContent
+    const text = [title, ...Array.from(lesson.querySelectorAll('.step'), el => el.textContent)].join(' ')
+    if (text.toLowerCase().includes(q)) matches.append(jump(lesson, title))
+  }
+  if (!matches.children.length) matches.textContent = zh ? '没有匹配的教程，请试试其他关键词。' : 'No lessons found. Try another keyword.'
+}

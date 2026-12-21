@@ -1,6 +1,6 @@
 # 声分宝·乐谱 VoxSplit Score — TypeScript 与 React 网页乐谱编辑器 SDK
 
-[English](README.md) · [中文开发文档](https://www.voxsplit.com/zh-CN/developers/score) · [接口目录](https://www.voxsplit.com/zh-CN/developers/score#api) · [下载 v0.1.0-alpha.2](https://github.com/choui666/voxsplit-score/releases/tag/v0.1.0-alpha.2)
+[English](README.md) · [中文开发文档](https://www.voxsplit.com/zh-CN/developers/score) · [接口目录](https://www.voxsplit.com/zh-CN/developers/score#api) · [编辑器使用指南](docs/editor.zh-CN.md) · [下载 v0.1.0-alpha.2](https://github.com/choui666/voxsplit-score/releases/tag/v0.1.0-alpha.2)
 
 **VoxSplit Score** 可以为网页接入在线制谱、乐谱编辑、播放和打印功能。你可以直接嵌入支持 15 种谱型的 React 编辑器，也可以用 TypeScript 读写 MusicXML、自建输入界面，或把乐谱渲染成 SVG 用于曲谱库预览。
 

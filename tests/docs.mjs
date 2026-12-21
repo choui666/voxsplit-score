@@ -114,6 +114,34 @@ try {
     assert.equal(await page.locator('#symbols-rows code').first().textContent(), 'gt19')
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     await page.goto(origin + '/zh-CN/developers/score')
+    await page.click('.manual-entry')
+    await page.waitForSelector('#editor:visible')
+    assert.equal(await page.locator('section.lesson').count(), 20)
+    assert.ok(await page.locator('.exercise span').evaluateAll(cells => cells.every(cell => {
+      const center = tag => {
+        const box = cell.querySelector(tag).getBoundingClientRect()
+        return box.x + box.width / 2
+      }
+      return Math.abs(center('kbd') - center('b')) < 1
+    })))
+    await page.fill('#lesson-query', '弱起')
+    await page.click('#lesson-results a[href="#meter"]')
+    await page.waitForSelector('#meter:visible')
+    await page.click('#language')
+    await page.waitForSelector('html[lang="en"] #meter:visible')
+    await page.keyboard.press('Control+k')
+    await page.fill('#lesson-query', 'hammer-on')
+    await page.click('#lesson-results a[href="#tab"]')
+    await page.waitForSelector('#tab:visible')
+    for (const hash of await page.locator('section.lesson').evaluateAll(nodes => nodes.map(n => n.id))) {
+      await page.evaluate(id => { location.hash = id }, hash)
+      await page.waitForSelector('#' + hash + ':visible')
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), hash)
+    }
+    await page.goto(origin + '/zh-CN/developers/score#editor')
+    await page.waitForSelector('#editor:visible')
+    await page.screenshot({ path: 'artifacts/docs/guide-' + width + '.png' })
+    await page.goto(origin + '/zh-CN/developers/score')
     await page.screenshot({ path: 'artifacts/docs/start-' + width + '.png' })
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   }

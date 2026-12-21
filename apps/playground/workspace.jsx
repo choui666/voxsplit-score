@@ -106,7 +106,7 @@ function Workspace() {
           </b>
         </a>
         <nav>
-          <a href="?developers">开发者</a>　<a href="?lite">轻量简谱 ↗</a>
+          <a href="https://www.voxsplit.com/zh-CN/developers/score#editor" target="_blank" rel="noopener">使用指南</a>　<a href="?developers">开发者</a>　<a href="?lite">轻量简谱 ↗</a>
         </nav>
       </header>
       <main>

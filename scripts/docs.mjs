@@ -1,3 +1,4 @@
+import { lessons } from '../docs/site/manual.mjs'
 import { catalog } from '../docs/site/catalog.mjs'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -74,6 +75,31 @@ for (const zh of [false, true]) {
   const link = (id, title, count = '') => `<a href="#${id}">${title}${count ? `<small>${count}</small>` : ''}</a>`
   const group = (title, links) => `<details open><summary>${title}</summary>${links}</details>`
   const pages = (ids) => ids.map((id) => link(id, names[id])).join('')
+  const guideTitle = t('Editor guide', '编辑器使用指南')
+  const chapters = lessons.map(([id, ...pairs]) => ({
+    id, text: pairs.filter((_, i) => i % 2 === (zh ? 0 : 1)),
+  }))
+  const chapterLinks = (items) => items.map(({id, text}) => link(id, text[0])).join('')
+  const chapterNav = [
+    [guideTitle, 0, 3],
+    [t('Entering music', '音符与乐器'), 3, 11],
+    [t('Editing and layout', '编辑与排版'), 11, 17],
+    [t('Output and help', '导出与帮助'), 17, 20],
+  ].map(([title, start, end]) => group(title, chapterLinks(chapters.slice(start, end)))).join('')
+  const example = `<figure class="exercise"><figcaption>${t('Two bars in C · 4/4', '两小节练习 · 1=C　4/4')}</figcaption>
+    <div>${[...'12345321'].map((n,i) => `<span><b>${n}</b><kbd>${'ASDFGDSA'[i]}</kbd></span>`).join('')}</div>
+    <small>${t('Press 3 first. Read the notes above each key.', '先按 3 选择四分音符。上排是谱面，下排是对应按键。')}</small></figure>`
+  const lookup = `<div class="lesson-search"><input id="lesson-query" type="search" aria-label="${guideTitle}" placeholder="${t('Search lessons…', '搜索弱起、跨行、歌词…')}"><div id="lesson-results" aria-live="polite"></div></div>`
+  const manual = chapters.map(({id, text:[title, ...steps]}, index) =>
+    `<section id="${id}" class="lesson"><div class="badges"><a href="#editor">${guideTitle}</a><span>${index+1} / ${chapters.length}</span></div>
+    <h1>${title}</h1>${id === 'editor' ? lookup : ''}
+    ${steps.map((step,i) => `<div class="step"><b>${i+1}</b><p>${esc(step)}</p></div>${id === 'editor' && i === 1 ? example : ''}`).join('')}
+    ${id === 'editor' ? `<h2>${t('Explore by task','按任务查找')}</h2><div class="lesson-list">${chapterLinks(chapters.slice(1))}</div>` : ''}
+    <div class="lesson-links"><a href="#editor">${t('All lessons','全部教程')}</a><a href="#symbols">${names.symbols}</a><a href="#start">${t('SDK integration','SDK 接入')}</a></div></section>`
+  ).join('')
+  const md = ['# VoxSplit Score · ' + guideTitle, ...chapters.map(({id, text:[title,...steps]}) =>
+    '## [' + title + '](' + base + path + '#' + id + ')\n\n' + steps.map((step,i) => (i+1) + '. ' + step).join('\n'))]
+  writeFileSync(zh ? 'docs/editor.zh-CN.md' : 'docs/editor.md', md.join('\n\n') + '\n')
   const nav =
     group(t('Get started', '开发接入'), pages(['start', 'core', 'lite', 'studio', 'render', 'saving'])) +
     group(
@@ -81,7 +107,7 @@ for (const zh of [false, true]) {
       link('api', t('All APIs', '全部接口'), rows.length) +
         topics.map((g) => link(g.id, g.title, g.items.length)).join(''),
     ) +
-    group(t('Resources', '更多参考'), pages(['symbols', 'license']))
+    group(t('Resources', '更多参考'), pages(['symbols', 'license'])) + chapterNav
   const ref = topics
     .map(
       (
@@ -114,6 +140,7 @@ for (const zh of [false, true]) {
 <section id="start">
 <div class="badges"><small class="eyebrow">${t('Developer guide', '开发指南')}</small><span>v${version}</span></div>
 <h1>VoxSplit Score SDK</h1><p class="lead">${desc}</p>
+<a href="#editor" class="manual-entry">${guideTitle} · ${t("Write your first two bars", "从第一首简谱开始")} →</a>
 <div class="cards">
 ${card('core', t('Build your own UI on a MusicXML editing model.', '使用 MusicXML 编辑模型，自行设计界面。'), 'Apache-2.0')}
 ${card('lite', t('Embed a lightweight numbered notation editor.', '在现有页面中嵌入轻量简谱编辑器。'), 'Apache-2.0')}
@@ -154,6 +181,7 @@ ${section(
   )}`,
 )}
 ${section('license', `<p>${t('Core and React Lite use Apache-2.0. Studio, including /render, has separate source-available terms. Under the draft, personal use and development are free. Production use exceeding 1,000 unique monthly active users per product for two consecutive calendar months triggers a 30-day grace period to obtain an annual license. Refer to each package’s LICENSE and your agreement.', 'Core 和 React Lite 使用 Apache-2.0。Studio 及其 /render 入口采用独立源码许可。按当前草案，个人自用与开发测试免费。同一产品连续两个自然月的去重月活人数都超过 1,000 时，有 30 天宽限期办理年度授权。请以各包的 LICENSE 和双方协议为准。')}</p><p>${t('The SDK does not automatically upload usage. With productId and onUsage configured, the host receives product, hostname and month. Deduplicate users on your server and report monthly totals only. Never put reporting secrets in browser code.', 'SDK 默认不上传用量。配置 productId 和 onUsage 后，宿主收到产品、主机名和月份。请在自己的服务端去重，仅提供月度汇总，勿将上报密钥放入浏览器。')}</p>`)}
+${manual}
 <nav id="pager"></nav><footer>VoxSplit Score · v${version} · <a href="mailto:contact@voxsplit.com">contact@voxsplit.com</a></footer></main><nav class="right"><strong>${t('On this page', '本页内容')}</strong><div id="toc"></div></nav></div>
 <script type="application/json" id="reference">${json}</script><script>${js}</script></body></html>`.replace(
     'artifacts/</code>。',

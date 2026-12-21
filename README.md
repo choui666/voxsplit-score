@@ -1,6 +1,6 @@
 # VoxSplit Score — Sheet music editor SDK for TypeScript and React
 
-[简体中文](README.zh-CN.md) · [Developer guide](https://www.voxsplit.com/developers/score) · [API reference](https://www.voxsplit.com/developers/score#api) · [Download v0.1.0-alpha.2](https://github.com/choui666/voxsplit-score/releases/tag/v0.1.0-alpha.2)
+[简体中文](README.zh-CN.md) · [Developer guide](https://www.voxsplit.com/developers/score) · [API reference](https://www.voxsplit.com/developers/score#api) · [Editor guide](docs/editor.md) · [Download v0.1.0-alpha.2](https://github.com/choui666/voxsplit-score/releases/tag/v0.1.0-alpha.2)
 
 **VoxSplit Score** lets you build a browser-based sheet music editor, add an interactive score to a React app, or render MusicXML as SVG. Bring your own interface with the TypeScript editing engine, or embed a ready-made editor with 15 score templates.
 
