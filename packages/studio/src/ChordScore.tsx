@@ -1,6 +1,7 @@
 import { ACCIDENTAL_GLYPHS } from './accidentals.js'
 import {LyricText} from '@voxsplit/score-react/layout'
 import { sheetChordFont, sheetChordHeight } from './chordData.js'
+import { connectionArcPath } from './tabGeometry.js'
 import MeasureEnding from './MeasureEnding.js'
 import { heldBeats } from './bridge.js'
 import type { EditorMeasure, EditorNote, ScoreDocument } from './bridge.js'
@@ -118,6 +119,7 @@ export default function ChordScore({
     else if (lines.length) lines[lines.length - 1].last = measure
   })
 
+  let activeMeter = { beats: score.beats || 4, beatType: score.beatType || 4 }
   return (
     <g className="chord-score">
 
@@ -128,8 +130,9 @@ export default function ChordScore({
           fill={line.override.background} />
       ) : null)}
       {measures.map((measure, measureIndex) => {
-        const priorMeter = measures[measureIndex - 1]?.timeChange || score
-        const meter = measure.timeChange || { beats: score.beats || 4, beatType: score.beatType || 4 }
+        const priorMeter = activeMeter
+        const meter = measure.timeChange || priorMeter
+        activeMeter = meter
         const unit = 4 / meter.beatType
         const cellCount = Math.max(1, meter.beats)
         const leftX = measure.x - 12
@@ -137,9 +140,15 @@ export default function ChordScore({
         const span = Math.max(20, rightX - leftX)
         const starts = noteStartBeats(measure.notes, unit)
 
+        // A lyric-only chord bar contains silent timing slots. In a melody
+        // bar an actual rest has its own rhythm, unlike a harmony placeholder.
+        const pitchedBar = measure.notes.some(n => n.kind === 'note')
+        const inMelody = (n: EditorNote) => n.kind === 'note' ||
+          (pitchedBar && n.kind === 'rest' && !n.chordHolder && !n.chordPlaceholder)
+        const levels = (n: EditorNote) => ['eighth', '16th', '32nd', '64th'].indexOf(n.type) + 1
         const melodyGroups = new Map<number, number[]>()
         measure.notes.forEach((note, i) => {
-          if (note.kind !== 'note') return
+          if (!inMelody(note)) return
           const beatIndex = Math.floor(starts[i] + 1e-6)
           const list = melodyGroups.get(beatIndex) || []
           list.push(i)
@@ -170,7 +179,7 @@ export default function ChordScore({
 
         const desired = Array.from({ length: cellCount }, (_, beat) => {
           const symbol = startsAtBeat(beat)?.chordSymbol
-          return Math.max(symbol ? chordBoxWidth(symbol, chordFont) + CELL_PAD : 52,
+          return Math.max(symbol ? chordBoxWidth(symbol, chordFont) + CELL_PAD : 24,
             (melodyGroups.get(beat)?.length || 0) * 22)
         })
         const total = desired.reduce((a, b) => a + b, 0)
@@ -187,7 +196,7 @@ export default function ChordScore({
         const { measureNumberFrequency: frequency, measureNumberForm: form } = score.style
         const numbered = frequency === 1 ? isLineStart && measureIndex > 0
           : frequency === 2 || (frequency > 2 && (measureIndex + 1) % frequency === 0)
-        const numberY = y - chordH / 2 - 10
+        const numberY = measure.ending ? y - Math.max(48, chordH / 2 + 28) : y - chordH / 2 - 10
         const numberWidth = String(measure.number).length * 9 + 6
         return (
           <g key={measure.id} data-chord-measure={measure.id}>
@@ -205,17 +214,14 @@ export default function ChordScore({
               width={span} height={chordH + 8} fill={measure.chordColor} pointerEvents="none" />}
             {measure.chordSkip && <text x={rightX - 21} y={y - 34}>⇥</text>}
 
-            {isLineStart && barStyle !== 'double' && <line className="barline chord-barline" x1={leftX} x2={leftX} y1={y - 15} y2={y + 15} />}
-            {isLineStart && barStyle === 'double' && <>
-              <line className="barline chord-barline" x1={leftX} x2={leftX} y1={y - 15} y2={y + 15} />
-              <line className="barline chord-barline" x1={leftX + 5} x2={leftX + 5} y1={y - 15} y2={y + 15} />
-            </>}
+            {isLineStart && barStyle !== 'repeat-left' && barStyle !== 'repeat-both' &&
+              <line className="barline chord-barline" x1={leftX} x2={leftX} y1={y - 15} y2={y + 15} />}
             {barStyle === 'final' || barStyle === 'light-heavy'
               ? <>
                 <line className="barline" x1={rightX - 4} x2={rightX - 4} y1={y - 15} y2={y + 15} />
                 <line className="barline barline-thick" x1={rightX} x2={rightX} y1={y - 15} y2={y + 15} strokeWidth={3.4} />
               </>
-              : barStyle === 'double' && !isLineStart
+              : barStyle === 'double'
                 ? <>
                   <line className="barline" x1={rightX - 5} x2={rightX - 5} y1={y - 15} y2={y + 15} />
                   <line className="barline" x1={rightX} x2={rightX} y1={y - 15} y2={y + 15} />
@@ -275,7 +281,9 @@ export default function ChordScore({
                         fill={boxBg} stroke={boxBorder} strokeWidth={1} />
                       <text className="note-chord" x={cx} y={y + chordFont * 0.36} textAnchor="middle"
                         textLength={natural > boxW ? Math.max(3, boxW - 8) : undefined} lengthAdjust="spacingAndGlyphs"
-                        style={{ fill: boxColor, fontSize: chordFont, fontWeight: 600, fontFamily: "'Arial Narrow', Arial, sans-serif" }}>{chordLabel(displayText)}</text>
+                        style={{ fill: boxColor, fontSize: chordFont, fontWeight: 600, fontFamily: "'Arial Narrow', Arial, sans-serif" }}>{startNote?.chordMark?.display === 'degree' && /^\d[79]/.test(displayText)
+                          ? <>{displayText[0]}<tspan dy={-chordFont * .32} fontSize="0.72em">{displayText[1]}</tspan><tspan dy={chordFont * .32}>{chordLabel(displayText.slice(2))}</tspan></>
+                          : chordLabel(displayText)}</text>
                     </g>
                   })() : !symbol && !markedSustain && !markedRest ? (
                     !previewMode && <rect className="chord-empty-cell" x={edges[beat] + 2.5} y={y - chordH / 2}
@@ -311,11 +319,11 @@ export default function ChordScore({
               const brackets = []
               for (let i = 0; i < measure.notes.length; i++) {
                 const ratio = measure.notes[i].tuplet
-                if (!ratio || measure.notes[i].kind !== 'note') continue
+                if (!ratio || !inMelody(measure.notes[i])) continue
                 const first = melodyX(i)
                 let count = 1
                 while (count < ratio.actual && measure.notes[i + 1]?.tuplet?.actual === ratio.actual &&
-                  measure.notes[i + 1]?.tuplet?.normal === ratio.normal && measure.notes[i + 1].kind === 'note') {
+                  measure.notes[i + 1]?.tuplet?.normal === ratio.normal && inMelody(measure.notes[i + 1])) {
                   count++
                   i++
                 }
@@ -328,17 +336,30 @@ export default function ChordScore({
               }
               return <g className="chord-melody">
                 {brackets}
+                {measure.notes.map((n, i) => {
+                  const start = n.connections.find(c => c.role === 'start')
+                  if (!start) return null
+                  const end = measure.notes.findIndex((other, k) => k > i && other.voice === n.voice &&
+                    other.connections.some(c => c.type === start.type && c.number === start.number && c.role === 'stop'))
+                  if (end < 0) return null
+                  const dots = Math.max(0, ...measure.notes.slice(i, end + 1).map(note => document.toJianpu(note).octaveDot))
+                  const d = connectionArcPath(melodyX(i), melodyX(end), my - 12 - dots * 5)
+                  return d && <path key={'arc-' + i} className={start.type === 'tie' ? 'note-tie' : 'note-slur'} d={d} />
+                })}
                 {measure.notes.map((note, i) => {
-                  if (note.kind !== 'note') return null
+                  if (!inMelody(note)) return null
                   const start = starts[i]
                   const nextStart = start + heldBeats(note) / unit
                   const beatIndex = Math.floor(start + 1e-6)
 
                   const x = melodyX(i)
-                  const view = document.toJianpu(note)
+                  const view = note.kind === 'rest' ? { degree: 0, octaveDot: 0, accidental: '' as const } : document.toJianpu(note)
                   const accidental = ACCIDENTAL_GLYPHS[note.accidentalDisplay || view.accidental]?.id
                   const hitWidth = Math.min(accidental ? 30 : 24, (widths[beatIndex] || 18) / (melodyGroups.get(beatIndex)?.length || 1))
-                  const underline = note.type === 'eighth' ? 1 : note.type === '16th' ? 2 : note.type === '32nd' ? 3 : note.type === '64th' ? 4 : 0
+                  const underline = levels(note)
+                  const next = measure.notes[i + 1]
+                  const joinLevels = next && inMelody(next) && next.voice === note.voice &&
+                    Math.floor(starts[i+1] + 1e-6) === beatIndex ? Math.min(underline, levels(next)) : 0
                   const dashes: number[] = []
                   for (let b = beatIndex + 1; b < cellCount; b++) {
                     if (b + 0.5 < nextStart - 1e-6) dashes.push(b)
@@ -357,11 +378,11 @@ export default function ChordScore({
                     <text x={x} y={my} textAnchor="middle" style={{ fontSize: 20, fontFamily: "'Arial Narrow', Arial, sans-serif", fill: '#111' }}>
                       {view.degree}
                     </text>
-                    {Array.from({ length: note.dots }, (_, k) => (
+                    {Array.from({ length: unit === 1 && heldBeats(note) >= 2 && Number.isInteger(heldBeats(note)) ? 0 : note.dots }, (_, k) => (
                       <circle key={`d${k}`} cx={x + 8} cy={my - 4} r={1.5} />
                     ))}
                     {Array.from({ length: underline }, (_, k) => (
-                      <line key={`u${k}`} x1={x - 7} x2={x + 7} y1={my + 3.2 + k * 2.8} y2={my + 3.2 + k * 2.8} stroke="#111" strokeWidth={1.4} />
+                      <line key={`u${k}`} x1={x - 7} x2={k < joinLevels ? melodyX(i+1) - 6 : x + 7} y1={my + 3.2 + k * 2.8} y2={my + 3.2 + k * 2.8} stroke="#111" strokeWidth={1.4} />
                     ))}
                     {dashes.map(b => (
                       <text key={`s${b}`} className="chord-melody-dash" x={center(b)} y={my} textAnchor="middle"

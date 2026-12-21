@@ -1,3 +1,4 @@
+import { instrumentPaths } from './instrumentMarks.js'
 import type { MarkArt } from './markArt.js'
 export type MarkSlot =
   | 'top'
@@ -359,11 +360,15 @@ const symbols: Record<string, string> = {
   'extra-accent': '∧',
   tenuto: '𝄐',
   sustain: '–',
+  pp9: '0', pp10: 'I', pp11: 'II', pp12: 'III', pp13: 'IV',
+  pp14: '一', pp15: '二', pp16: '三', pp17: '四',
+  eh25: '九', eh20: '内', eh21: '外', eh24: '勾',
+  zhd1: 'T', zhd2: 'K', zhd3: '又', zhd4: '扌',
   pp23: '食抹',
   pp32: '中抹',
   pp50: '三轮',
   gz14: '托撮',
-  gt31: '击止',
+  gt31: 'A.M.',
   mordent: '波音',
   'inverted-mordent': '逆波',
   'long-mordent': '长波',
@@ -415,10 +420,10 @@ const symbols: Record<string, string> = {
   eh2: '∨',
   eh3: '•',
   eh5: '≡',
-  eh6: '1',
-  eh7: '2',
-  eh8: '3',
-  eh9: '4',
+  eh6: '一',
+  eh7: '二',
+  eh8: '三',
+  eh9: '四',
   eh10: '○',
   eh11: '◇',
   eh12: '+',
@@ -427,7 +432,7 @@ const symbols: Record<string, string> = {
   eh15: '⇗',
   eh16: '⇘',
   eh19: '0',
-  eh22: '∥',
+  eh22: '’',
   ehSlide: '↗',
   zhd5: '’',
   zhd6: '↗',
@@ -437,9 +442,9 @@ const symbols: Record<string, string> = {
   zhd13: 'tr',
   zhd14: '≈',
   ppBend: '↝',
-  gt28: '•',
-  gt17: '×',
-  gt18: '+',
+  gt28: '▼',
+  gt17: '●',
+  gt18: '○',
   gt29: 'T',
   gt30: 'Rasg.',
   gt5: 'P.M.',
@@ -455,13 +460,13 @@ const symbols: Record<string, string> = {
   gt24: '╲',
   uk1: '↑',
   uk2: '↓',
-  uk3: '×',
-  uk4: '•',
+  uk3: '●',
+  uk4: '▼',
   uk8: '~',
   uk9: '○',
   bs4: 'S',
   bs5: 'P.M.',
-  bs6: '•',
+  bs6: '▼',
   bs7: '~',
   bs8: '○',
   bs9: '╱',
@@ -481,8 +486,8 @@ const symbols: Record<string, string> = {
   dr11: 'CS',
   dr12: 'R',
   dr13: 'L',
-  dr14: 'f',
-  dr15: 'ff',
+  dr14: 'flam',
+  dr15: 'drag',
   hpMute: 'M',
   hpHarmonic: 'H',
   djMute: '+',
@@ -511,6 +516,7 @@ for (const [side, ids] of Object.entries({
     })
 }
 const paths: Record<string, string> = {
+  ...instrumentPaths,
   tenuto: 'M3 15C5 3 19 3 21 15M11 14a1 1 0 1 0 2 0a1 1 0 1 0-2 0',
   mordent: 'M3 14L7 9L12 15L17 9L21 14',
   'inverted-mordent': 'M3 14L7 9L12 15L17 9L21 14M12 5V19',
@@ -524,7 +530,7 @@ const paths: Record<string, string> = {
   gt24: 'M4 4L20 20',
   gt25: 'M4 9h16M4 15h16',
 }
-const below = new Set('dy1 dy2 dy3 dy4 dy5 dy6 dy7 dy8 dy9 dy10 dy11 dy12 dy13 dy14 pn6 pn7'.split(' '))
+const below = new Set('pp1 pp2 pp3 pp4 pp5 pp6 pp7 pp8 pp9 pp10 pp11 pp12 pp13 dy1 dy2 dy3 dy4 dy5 dy6 dy7 dy8 dy9 dy10 dy11 dy12 dy13 dy14 pn6 pn7'.split(' '))
 function define([id, label]: [string, string]): MarkDefinition {
   const slot =
     HEAD_MARKS.get(id)?.side ??

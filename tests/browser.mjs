@@ -100,6 +100,48 @@ try {
     check(round.allNotes()[0].ornaments.join(',') === 'staccato,turn,tenuto', 'mixed mark order')
     round.toggleOrnament(round.allNotes()[0].id, 'staccato').execute()
     check(!round.doc.querySelector('staccato'), 'remove standard mark')
+    {
+      const tone = (step, v = 1) => '<note>' + (step ? '<pitch><step>' + step +
+        '</step><octave>4</octave></pitch>' : '<rest/>') +
+        '<duration>1</duration><voice>' + v + '</voice><type>quarter</type></note>'
+      const pair = (b) => ScoreDocument.fromXML('<score-partwise><part id="P1"><measure number="1">' +
+        tone('C') + '</measure><measure number="2">' + b + '</measure></part></score-partwise>')
+      const d = pair(tone('D', 2) + tone('C'))
+      const add = d.toggleConnection(d.allNotes()[0].id, 'tie')
+      add.execute()
+      check(d.allNotes().map(n => n.connections[0]?.role).join() === 'start,,stop', 'tie across bar in voice 1')
+      const copy = ScoreDocument.fromXML(d.toXML())
+      const remove = copy.toggleConnection(copy.allNotes()[2].id, 'tie')
+      remove.execute()
+      check(!copy.doc.querySelector('tied'), 'remove both ends backwards')
+      remove.undo()
+      check(copy.doc.querySelectorAll('tied').length === 2, 'undo cross-bar removal')
+      add.undo()
+      check(!d.doc.querySelector('tied'), 'undo cross-bar tie')
+      for (const b of ['', tone('D'), tone('') + tone('C')]) {
+        const doc = pair(b)
+        doc.toggleConnection(doc.allNotes()[0].id, 'tie').execute()
+        check(!doc.doc.querySelector('tied'), 'invalid tie or orphan')
+        doc.toggleConnection(doc.allNotes()[0].id, 'slur').execute()
+        check(doc.doc.querySelectorAll('slur').length === (b ? 2 : 0), 'paired slur only')
+      }
+    }
+    const sample = (meta, tags) => ScoreDocument.fromXML(
+      '<score-partwise><work ' + meta + '/><part id="P1"><measure number="1"><note><rest/><duration>1</duration><type>quarter</type><notations>' +
+      tags + '</notations></note></measure></part></score-partwise>')
+    const legacy = sample('data-score-type="jianpu"',
+      '<articulations><accent/><tenuto data-size="1.2"/><staccato/></articulations><ornaments><sustain/><arpeggio/></ornaments>')
+    const standard = sample('', '<articulations><tenuto/></articulations><fermata type="upright"/><arpeggiate/>')
+    check(standard.allNotes()[0].ornaments.join() === 'sustain,tenuto,arpeggio', 'standard hold vs fermata')
+    check(legacy.allNotes()[0].ornaments.join() === 'accent,tenuto,staccato,sustain,arpeggio', 'legacy mark order')
+    check(legacy.allNotes()[0].ornamentStyles.tenuto.size === 1.2, 'legacy fermata style')
+    for (const score of [legacy, standard]) {
+      score.toggleOrnament(score.allNotes()[0].id, 'breath').execute()
+      const reloaded = ScoreDocument.fromXML(score.toXML())
+      check(reloaded.allNotes()[0].ornaments.join() === score.allNotes()[0].ornaments.join(), 'mark round trip')
+      for (const selector of ['notations > fermata','notations > arpeggiate','articulations > tenuto','articulations > breath-mark'])
+        check(reloaded.doc.querySelectorAll(selector).length === 1, selector)
+    }
     let rejected = 0
     for (const xml of [
       '<bad>',

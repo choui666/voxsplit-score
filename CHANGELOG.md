@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-alpha.2
+
+- Added pickup measures, selectable connection endpoints, local part visibility controls and per-note fret display.
+- Fixed tuplet pitch entry, temporary meter changes, dense numbered notation, lyric alignment and repeat endings.
+- Improved staff and TAB placement, percussion input and PDF pagination.
+- Added browser coverage for stacked notes, multi-part layout, keyboard entry and MusicXML round trips.
+
 ## 0.1.0-alpha.1 · GitHub pre-release
 
 - Added Studio's optional /render entry, browser mounting and SVG snapshots.

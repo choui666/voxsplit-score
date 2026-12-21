@@ -33,7 +33,7 @@ function probe(i, entries, blank) {
           d.setChordColor(d.measuresList()[0].id, name === '蓝色' ? '#ffb5ad' : '#a5cdff').execute()
         mount(i, d.toXML())
         press(i === 2 ? '.chord-cell-hit' : '.score-note')
-      } else setup(i, i === 2 && section === '音符' ? 'tuple' : 'plain')
+      } else setup(i, name === '连线' ? 'connection' : i === 2 && section === '音符' ? 'tuple' : 'plain')
       tab(section)
       const matches = all('.editor-toolbar .tool-text').filter((e) => e.textContent.trim() === name)
       const button =

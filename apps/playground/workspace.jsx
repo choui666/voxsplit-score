@@ -90,7 +90,7 @@ function Workspace() {
           initialNotation={entry.notation}
           onClose={close}
           onSave={entry.readonly ? undefined : save}
-          onChange={() => setDirty(true)}
+          onChange={dirty ? undefined : () => setDirty(true)}
           onNew={close}
           onImport={(xml) => open(xml)}
           readOnly={entry.readonly}

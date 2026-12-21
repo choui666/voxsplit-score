@@ -40,14 +40,14 @@ try {
     }
     await page.waitForSelector('#start:visible')
     assert.equal(await page.locator('.topic').count(), 20)
-    assert.equal(await page.locator('article').count(), 188)
+    assert.equal(await page.locator('article').count(), 192)
     assert.ok(
       await page.evaluate(() =>
         [...document.querySelectorAll('#directory div a')].every((a) => document.getElementById(a.hash.slice(1))),
       ),
     )
 
-    assert.equal(await page.locator('#directory b').count(), 188)
+    assert.equal(await page.locator('#directory b').count(), 192)
     if (width === 1440) {
       const broken = await page.evaluate(() => {
         const failures = []

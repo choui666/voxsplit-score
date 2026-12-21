@@ -256,12 +256,48 @@ async function layoutPages(svg: SVGSVGElement, score: ScoreDocument, pageBreaks:
   const scale = 2
   const { canvas, width, height } = await svgToCanvas(svg, scale)
   const { jsPDF } = await import('jspdf')
-  const orientation = width > height ? 'landscape' : 'portrait'
-  const pdf = new jsPDF({ orientation, unit: 'pt', format: score.score.style.paper.toLowerCase() as 'a4' | 'letter' })
+  const format = score.score.style.paper.toLowerCase() as 'a4' | 'letter'
+  const margin = 24
+  const portrait = new jsPDF({ orientation: 'portrait', unit: 'pt', format })
+  const shortEdge = portrait.internal.pageSize.getWidth() - margin * 2
+  const longEdge = portrait.internal.pageSize.getHeight() - margin * 2
+  // Only rotate a short score if the entire canvas fits the printable area.
+  const pdf = height * longEdge <= width * shortEdge
+    ? new jsPDF({ orientation: 'landscape', unit: 'pt', format })
+    : portrait
   const pageWidth = pdf.internal.pageSize.getWidth()
   const pageHeight = pdf.internal.pageSize.getHeight()
-  const margin = 24
-  const imgWidth = pageWidth - margin * 2
+  // The baseline midpoint can cross lyrics or an annotation. Snap explicit
+  // breaks to clear scanlines before sizing pages, just like automatic breaks.
+  const context = canvas.getContext('2d')
+  const clearBreak = (target: number, low: number, high: number) => {
+    const from = Math.max(0, Math.ceil(low * scale), Math.floor(target * scale) - 68)
+    const to = Math.min(canvas.height, Math.floor(high * scale), Math.ceil(target * scale) + 68)
+    if (!context || to <= from) return target
+    const pixels = new Uint32Array(context.getImageData(0, from, canvas.width, to - from).data.buffer)
+    let best = Infinity, clear = 0, result = target
+    for (let y = from; y < to; y++) {
+      const row = (y - from) * canvas.width
+      let x = row + 1
+      while (x < row + canvas.width && pixels[x] === pixels[row]) x++
+      clear = x === row + canvas.width ? clear + 1 : 0
+      const distance = Math.abs(y - 4 - target * scale)
+      if (clear >= 9 && distance < best) {
+        result = (y - 4) / scale
+        best = distance
+      }
+    }
+    return result
+  }
+  const requested = [...new Set(pageBreaks.filter(y => y > 1 && y < height - 1))].sort((a, b) => a - b)
+  const cuts = requested.map((y, i) => clearBreak(y, ((requested[i-1] ?? 0) + y) / 2, (y + (requested[i+1] ?? height)) / 2))
+  const printableWidth = pageWidth - margin * 2
+  // Keep explicit page groups intact when a modest reduction is sufficient.
+  const boundaries = [0, ...cuts, height]
+  const longest = Math.max(...boundaries.slice(1).map((end, i) => end - boundaries[i]))
+  const fittedWidth = width * (pageHeight - margin * 2 - 1) / longest
+  const imgWidth = boundaries.length > 2 && fittedWidth >= printableWidth * 0.85
+    ? Math.min(printableWidth, fittedWidth) : printableWidth
 
   const unitToPt = imgWidth / width
   const capacity = (pageHeight - margin * 2) / unitToPt
@@ -286,7 +322,6 @@ async function layoutPages(svg: SVGSVGElement, score: ScoreDocument, pageBreaks:
     if (lastBottom && band.top > lastBottom + 4) gaps.push(Math.round((band.top + lastBottom) / 2))
     lastBottom = Math.max(lastBottom, band.bottom)
   }
-  const cuts = Array.from(new Set(pageBreaks.filter(y => y > 1 && y < height - 1))).sort((a, b) => a - b)
   const ranges: [number, number][] = []
   let top = 0
   for (let guard = 0; guard < 512 && top < height - 0.5; guard++) {
@@ -295,29 +330,7 @@ async function layoutPages(svg: SVGSVGElement, score: ScoreDocument, pageBreaks:
     if (cut) bottom = cut
     else if (bottom < height) {
       const gap = gaps.filter(y => y > top + 1 && y <= bottom).at(-1)
-      if (gap) {
-        bottom = gap
-
-        const context = canvas.getContext('2d')
-        const from = Math.max(Math.floor(top * scale) + 1, gap * scale - 68)
-        const to = Math.min(Math.floor((top + capacity) * scale), gap * scale + 68)
-        if (context && to > from) {
-          const { data } = context.getImageData(0, from, canvas.width, to - from)
-          const pixels = new Uint32Array(data.buffer)
-          let best = Infinity, clear = 0
-          for (let y = from; y < to; y++) {
-            const row = (y - from) * canvas.width
-            let x = row + 1
-            while (x < row + canvas.width && pixels[x] === pixels[row]) x++
-            clear = x === row + canvas.width ? clear + 1 : 0
-            const distance = Math.abs(y - 4 - gap * scale)
-            if (clear >= 9 && distance < best) {
-              bottom = (y - 4) / scale
-              best = distance
-            }
-          }
-        }
-      }
+      if (gap) bottom = clearBreak(gap, top + 0.5, top + capacity)
     }
     if (bottom <= top) bottom = Math.min(height, top + capacity)
     ranges.push([top, bottom])
@@ -350,7 +363,7 @@ export async function exportPdf(svg: SVGSVGElement, score: ScoreDocument, pageBr
     ctx.fillRect(0, 0, slice.width, slice.height)
     ctx.drawImage(canvas, 0, Math.round(start * scale), canvas.width, sliceHeight, 0, 0, canvas.width, sliceHeight)
 
-    pdf.addImage(slice.toDataURL('image/png'), 'PNG', margin, margin, imgWidth, (end - start) * unitToPt, undefined, 'FAST')
+    pdf.addImage(slice.toDataURL('image/png'), 'PNG', (pageWidth - imgWidth) / 2, margin, imgWidth, (end - start) * unitToPt, undefined, 'FAST')
   }
   if (score.score.style.showPageNumber) {
     for (let index = 0; index < ranges.length; index++) {
@@ -440,7 +453,7 @@ export async function exportPrint(score: ScoreDocument, svg?: SVGSVGElement | nu
   const doc = w.document
   doc.title = score.score.title || 'score'
   try {
-    const { canvas, scale, pageWidth, pageHeight, margin, ranges } = await layoutPages(svg, score, pageBreaks)
+    const { canvas, scale, pageWidth, pageHeight, margin, imgWidth, ranges } = await layoutPages(svg, score, pageBreaks)
     if (w.closed || w.document !== doc) return
     const style = doc.createElement('style')
     style.textContent = `
@@ -449,7 +462,7 @@ export async function exportPrint(score: ScoreDocument, svg?: SVGSVGElement | nu
       section { position: relative; box-sizing: border-box; width: ${pageWidth}pt;
         height: ${pageHeight - 1}pt; padding: ${margin}pt; break-inside: avoid }
       section + section { break-before: page }
-      canvas { display: block; width: 100%; height: auto }
+      canvas { display: block; margin: 0 auto; width: ${imgWidth}pt; height: auto }
       small { position: absolute; bottom: 8pt; right: ${margin}pt; font: 10pt sans-serif }
     `
     doc.head.appendChild(style)

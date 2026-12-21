@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { degreeToStep } from './KeyboardInput.js'
-import { midiToStepAlterOctave } from './midiUtils.js'
 
 interface VirtualKeyboardProps {
   octave: number
@@ -83,7 +82,7 @@ export default function VirtualKeyboard({ octave, tonic, onNote, onOctaveChange,
   if (mode === 'keyboard') {
     const flatDegree: Record<number, string> = { 1: '♭2', 3: '♭3', 6: '♭5', 8: '♭6', 10: '♭7' }
 
-    const FLAT_STEP: Record<string, string> = { C: 'D', D: 'E', F: 'G', G: 'A', A: 'B' }
+
     const sharpSlots: ({ step: string; alter: number; key: string } | null)[] = [
       BLACK_KEYS[0], BLACK_KEYS[1], null, BLACK_KEYS[2], BLACK_KEYS[3], BLACK_KEYS[4],
     ]
@@ -96,12 +95,17 @@ export default function VirtualKeyboard({ octave, tonic, onNote, onOctaveChange,
                 if (!slot) return <span key={`gap-${index}`} className="ck-key ck-spacer" aria-hidden="true" />
                 const semi = (STEP_SEMI[slot.step] + slot.alter) % 12
 
-                const flatSlot = flat ? { step: FLAT_STEP[slot.step] || slot.step, alter: -1 } : slot
+
                 const mark = flat ? '♭' : '#'
                 const degree = flat ? flatDegree[semi] : BLACK_DEGREE[semi]
                 return (
                   <button key={slot.key} className="ck-key" title={`${mark}${degree.replace(/[♯♭]/, '')}（${slot.key.toUpperCase()}）`}
-                    onClick={() => onNote(flatSlot.step, flatSlot.alter, octave, multi)}>
+                    onClick={() => {
+                      const index = Number(degree.slice(-1))
+                      const tone = degreeToStep(index, tonic)
+                      const crossedC = 'CDEFGAB'.indexOf(tonic[0]) + index - 1 >= 7
+                      onNote(tone.step, tone.alter + (flat ? -1 : 1), octave + (crossedC ? 1 : 0), multi)
+                    }}>
                     <span className="ck-num">{flat ? degree : `${mark}${degree.replace('♯', '')}`}</span>
                     <span className="ck-letter">{slot.key.toUpperCase()}</span>
                   </button>
@@ -111,7 +115,12 @@ export default function VirtualKeyboard({ octave, tonic, onNote, onOctaveChange,
             <div className="ck-row ck-naturals">
               {WHITE_KEYS.map(note => (
                 <button key={note.key} className="ck-key" title={`${WHITE_DEGREE[STEP_SEMI[note.step]]}（${note.key.toUpperCase()}）`}
-                  onClick={() => onNote(note.step, note.alter, octave, multi)}>
+                  onClick={() => {
+                    const degree = Number(WHITE_DEGREE[STEP_SEMI[note.step]])
+                    const tone = degreeToStep(degree, tonic)
+                    const crossedC = 'CDEFGAB'.indexOf(tonic[0]) + degree - 1 >= 7
+                    onNote(tone.step, tone.alter, octave + (crossedC ? 1 : 0), multi)
+                  }}>
                   <span className="ck-num">{WHITE_DEGREE[STEP_SEMI[note.step]]}</span>
                   <span className="ck-letter">{note.key.toUpperCase()}</span>
                 </button>
@@ -163,20 +172,28 @@ export default function VirtualKeyboard({ octave, tonic, onNote, onOctaveChange,
 
     const tonicNote = degreeToStep(1, tonic)
     const tonicOffset = (STEP_SEMI[tonicNote.step] || 0) + tonicNote.alter
-    const mappedPitch = (midi: number) => midiToStepAlterOctave(midi + tonicOffset)
+    const mappedPitch = (midi: number) => {
+      // The white keys are scale degrees. Preserve the key spelling (Eb, not D#).
+      const pc = pitchClass(midi)
+      const degree = WHITE_DEGREE[pc] ?? BLACK_DEGREE[pc].slice(-1)
+      const tone = degreeToStep(Number(degree), tonic)
+      if (isBlackKey(midi)) tone.alter++
+      const octave = Math.floor((midi + tonicOffset - STEP_SEMI[tone.step] - tone.alter) / 12) - 1
+      return { ...tone, octave }
+    }
     const emitMidi = (midi: number) => {
       const pitch = mappedPitch(midi)
       onNote(pitch.step, pitch.alter, pitch.octave)
     }
     const pitchTitle = (midi: number) => {
       const pitch = mappedPitch(midi)
-      const alter = pitch.alter > 0 ? '#' : pitch.alter < 0 ? 'b' : ''
+      const alter = pitch.alter > 0 ? '#'.repeat(pitch.alter) : 'b'.repeat(-pitch.alter)
       return `${pitch.step}${alter}${pitch.octave}（1=${tonic}）`
     }
 
     const nameLabel = (midi: number) => {
       const pitch = mappedPitch(midi)
-      return `${pitch.step}${pitch.alter > 0 ? '♯' : pitch.alter < 0 ? '♭' : ''}${pitch.octave}`
+      return `${pitch.step}${pitch.alter > 0 ? '♯'.repeat(pitch.alter) : '♭'.repeat(-pitch.alter)}${pitch.octave}`
     }
     return (
       <div className="virtual-keyboard vk-full" aria-label="虚拟钢琴键盘">

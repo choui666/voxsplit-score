@@ -1,7 +1,6 @@
 {
   "name": "@voxsplit/score-react",
-  "version": "0.1.0-alpha.1",
-  "private": true,
+  "version": "0.1.0-alpha.2",
   "license": "Apache-2.0",
   "type": "module",
   "types": "./dist/index.d.ts",
@@ -25,9 +24,21 @@
     "*.css"
   ],
   "dependencies": {
-    "@voxsplit/score-core": "0.1.0-alpha.1"
+    "@voxsplit/score-core": "0.1.0-alpha.2"
   },
   "peerDependencies": {
     "react": "^19.0.0"
+  },
+  "description": "Lightweight React components for VoxSplit Score",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/choui666/voxsplit-score.git",
+    "directory": "packages/react"
+  },
+  "homepage": "https://www.voxsplit.com/developers/score",
+  "publishConfig": {
+    "access": "public",
+    "tag": "alpha",
+    "registry": "https://registry.npmjs.org/"
   }
 }

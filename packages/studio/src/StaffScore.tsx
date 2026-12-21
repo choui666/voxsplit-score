@@ -29,6 +29,7 @@ interface StaffScoreProps {
   showMeasureNumbers?: boolean
   hideBarlines?: boolean
   soundingMeasures?: Set<string>
+  pedalStaffOffset?: number
 
   slursAbove?: boolean
 
@@ -352,7 +353,7 @@ function RestGlyph({ x, centerY, type, dots, color }: { x: number; centerY: numb
 export default function StaffScore({
   lyricFontStyle, verseGap = 0, chordGap = 0,
   measures, selectedId, selectedIds = [], beats = 4, beatType = 4, fifths = 0, numberFrequency = 1,
-  showMeasureNumbers = true, hideBarlines = false, soundingMeasures, slursAbove = false,
+  showMeasureNumbers = true, hideBarlines = false, soundingMeasures, pedalStaffOffset = 0, slursAbove = false,
   inputCursor = null, measureTargetId = null, onSlotClick, onChordPick, activeChord = null, inputVoice = 1, termSelection = null,
   onRepeatTermSelect, onRepeatTermDelete, onSelect, onOctaveDelete, onClefChange, onTimeChange, onFreeTimeChange,
   graceCursor, onGraceSlotClick, onGraceSelect,
@@ -550,7 +551,7 @@ export default function StaffScore({
       list.forEach(i => explicit.add(i))
       if (list.length > 1) groups.push(list)
     })
-    const beatUnit = curBeatType >= 8 ? 1.5 : 1
+    const beatUnit = beatLayoutBase.unit
     let run: number[] = []
     const flush = () => { if (run.length > 1) groups.push(run); run = [] }
     notes.forEach((item, i) => {
@@ -780,7 +781,7 @@ export default function StaffScore({
   const slurs: { key: string; d: string }[] = []
 
   const pushSlurPath = (d: string) => slurs.push({ key: `slur-${slurs.length}`, d })
-  const open = new Map<number, string>()
+  const open = new Map<string, string>()
   const paired = new Set<string>()
 
   type FlatNote = (typeof flat)[number]
@@ -871,22 +872,29 @@ export default function StaffScore({
   flat.forEach((item, index) => {
     const note = item.note
     if (note.connections.some(c => c.type === 'tie' && c.role === 'start')) {
-      const nextId = order[index + 1]
-      const next = nextId ? byId.get(nextId) : null
-      if (next && next.step === item.step) {
-        const above = !item.stemUp
-        const y = above ? item.y - 11 : item.y + 11
-        ties.push({
-          key: `${item.id}-${nextId}`,
-          d: `M ${item.x + 6} ${y} Q ${(item.x + next.x) / 2} ${above ? y - 9 : y + 9} ${next.x - 6} ${y}`,
-        })
+      const next = flat.find((other, i) => i > index && other.note.voice === note.voice)
+      if (next && next.step === item.step && next.note.alter === note.alter) {
+        const side = item.stemUp ? 1 : -1
+        const add = (x: number, end: number, y: number) => {
+          if (end <= x) return
+          ties.push({
+            key: `${item.id}-${next.id}-${ties.length}`,
+            d: `M ${x} ${y} Q ${(x + end) / 2} ${y + side * 9} ${end} ${y}`,
+          })
+        }
+        if (item.rowY === next.rowY) add(item.x + 6, next.x - 6, item.y + side * 11)
+        else {
+          add(item.x + 6, rowBounds.get(item.rowY)!.end - 2, item.y + side * 11)
+          add(next.x - 22, next.x - 6, next.y + side * 11)
+        }
       }
     }
-    note.connections.filter(c => c.type === 'slur').forEach(c => {
-      if (c.role === 'start') { open.set(c.number, item.id); return }
+    note.connections.filter(c => c.type === 'slur').sort((a, b) => Number(a.role === 'start') - Number(b.role === 'start')).forEach(c => {
+      const key = note.voice + '/' + c.number
+      if (c.role === 'start') { open.set(key, item.id); return }
       if (c.role !== 'stop' && (c.role as string) !== 'end') return
-      const startId = open.get(c.number)
-      open.delete(c.number)
+      const startId = open.get(key)
+      open.delete(key)
       if (!startId) return
       const from = byId.get(startId)
       if (!from) return
@@ -1254,6 +1262,13 @@ export default function StaffScore({
                     <>
                       {n.ys.map((y, i) => {
                         const headKind = n.heads[i] || 'normal'
+                        if (headKind === 'diamond') {
+                          const r = NOTE_HEAD_RX
+                          const points = `M ${n.x} ${y - r} l ${r} ${r} l ${-r} ${r} l ${-r} ${-r} Z`
+                          return <g key={`head-${i}`} className="staff-head">
+                            <path d={points} fill={headColor} stroke={headColor} strokeLinejoin="round" />
+                          </g>
+                        }
                         if (headKind === 'x') {
                           const rx = NOTE_HEAD_RX * 0.92
                           const ry = NOTE_HEAD_RY * 1.1
@@ -1458,10 +1473,10 @@ export default function StaffScore({
                           const xR = bx + beamOver
                           const yL = ay + slope * (xL - ax)
                           const yR = ay + slope * (xR - ax)
-                          const count = Math.min(BEAM_LEVEL[a.grace.type] || 1, BEAM_LEVEL[b.grace.type] || 1) + 1
+                          const count = Math.min(BEAM_LEVEL[a.grace.type] ?? 0, BEAM_LEVEL[b.grace.type] ?? 0)
                           return Array.from({ length: count }, (_, j) => {
                             const dy = j * beamGapY
-                            return <path key={`grace-beam-${i}-${j}`}
+                            return <path className="grace-beam" key={`grace-beam-${i}-${j}`}
                               d={`M ${xL} ${yL + dy} L ${xR} ${yR + dy} L ${xR} ${yR + dy + beamT} L ${xL} ${yL + dy + beamT} Z`}
                               fill={color} />
                           })
@@ -1624,7 +1639,7 @@ export default function StaffScore({
                     if (id === 'gzPick') return <path key={key} data-mark={id}
                       d="M-6.5 -5H-4L0 2L4 -5H6.5L0 6Z" fill={style?.color || color}
                       transform={`translate(${n.x + dx} ${oy}) scale(${size / 18})`} />
-                    if (id === 'pn6' || id === 'pn7') oy = Math.max(oy, baseline + 47)
+                    if (id === 'pn6' || id === 'pn7') oy = Math.max(oy, baseline + pedalStaffOffset + 47)
                     return <text key={key} data-mark={id}
                       textLength={id === 'gz1' || id === 'gz28' ? size * 0.93 : undefined} lengthAdjust="spacingAndGlyphs"
                       transform={id === 'extra-accent' && !above ? `rotate(180 ${n.x + dx} ${oy})` : undefined}
@@ -1780,7 +1795,7 @@ export default function StaffScore({
                 const head = Math.max(...it.ys) + 5
                 return Math.max(low, it.stemUp ? head : Math.max(head, it.tipY))
               }, baseline)
-              const centerY = Math.max(baseline + 46.7, lowest + 15)
+              const centerY = Math.max(baseline + pedalStaffOffset + 46.7, lowest + 15)
               return <text className="staff-pedal" x={px} y={centerY} textAnchor="middle" dominantBaseline="central">{'Ped.'}</text>
             })()}
 

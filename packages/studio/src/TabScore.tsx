@@ -6,7 +6,7 @@ import {LyricText} from '@voxsplit/score-react/layout'
 import ConnectingMark from './ConnectingMark.js'
 import { isHairpin, isSlide, markEndpoints, rangedHairpins } from './markEndpoints.js'
 import MeasureEnding from './MeasureEnding.js'
-import { heldBeats, durationBeats, guitarPosition, type EditorMeasure, type EditorNote, type JianpuView } from './bridge.js'
+import { heldBeats, guitarPosition, type EditorMeasure, type EditorNote, type JianpuView } from './bridge.js'
 import { HEAD_MARKS, MARK_GROUPS, type MarkDefinition } from './markCatalog.js'
 import { MARK_BEND, type MarkArt } from './markArt.js'
 import MarkArtIcon from './MarkArtIcon.js'
@@ -123,7 +123,7 @@ export default function TabScore({
   const headerRatios = strings <= 4 ? [1 / 6, 1 / 2, 5 / 6] : [0.2, 0.5, 0.8]
   const headerLetters = ['T', 'A', 'B']
 
-  const fretLabel = (fret: number) => (showFretNumbers ? String(fret) : '×')
+
 
   const positionOf = (note: EditorNote): { string: number; fret: number } => {
     if (note.kind === 'rest') return { string: note.string ?? 1, fret: note.fret ?? 0 }
@@ -267,16 +267,20 @@ export default function TabScore({
 
         const noteX = (index: number) => notePositions.get(measure.notes[index].id)!
 
-        const stemBottom = measure.y + TAB_LINE_GAP * 1.25
-        const beamBaseY = measure.y + TAB_LINE_GAP * 1.145
+        const beamLevelOf = (note: EditorNote) => note.kind === 'rest' ? 0 : (TAB_BEAM_LEVEL[note.type] ?? 0)
+        const levelsInBar = Math.max(1, ...measure.notes.map(beamLevelOf))
+        const beamBaseY = measure.y + 16 + Math.max(0, levelsInBar - 2) * 5
+        const stemBottom = beamBaseY + 1
         const stemNotes = measure.notes
           .map((note, index) => {
             if (note.kind === 'rest') return null
 
-            return { id: note.id, x: noteX(index), y1: measure.y + TAB_LINE_GAP * 0.66, y2: stemBottom }
+            const y1 = hasMelody && !note.stroke
+              ? top + (positionOf(note).string - 1) * lineGap + 7
+              : measure.y + 9
+            return { id: note.id, x: noteX(index), y1, y2: stemBottom }
           })
           .filter((stem): stem is { id: string; x: number; y1: number; y2: number } => Boolean(stem))
-        const beamLevelOf = (note: EditorNote) => note.kind === 'rest' ? 0 : (TAB_BEAM_LEVEL[note.type] ?? 0)
         const beamGroups: number[][] = []
         let beamRun: number[] = []
         measure.notes.forEach((note, index) => {
@@ -295,7 +299,13 @@ export default function TabScore({
         if (beamRun.length) beamGroups.push(beamRun)
         const beams: { key: string; x1: number; x2: number; y: number }[] = []
         beamGroups.forEach((group, groupIndex) => {
-          if (group.length < 2) return
+          if (group.length === 1) {
+            const x = noteX(group[0])
+            for (let k = 0; k < beamLevelOf(measure.notes[group[0]]); k++) {
+              beams.push({ key: `hook-${groupIndex}-${k}`, x1: x, x2: x + 8, y: beamBaseY - k * 5 })
+            }
+            return
+          }
           const xs = group.map(index => noteX(index))
           const levels = group.map(index => beamLevelOf(measure.notes[index]))
           const maxLevel = Math.max(...levels)
@@ -306,9 +316,9 @@ export default function TabScore({
               const on = k < group.length && levels[k] >= level
               if (on && start < 0) start = k
               if (!on && start >= 0) {
-                const y = beamBaseY - (level - 1) * TAB_LINE_GAP * 0.75
+                const y = beamBaseY - (level - 1) * 5
                 if (k - start >= 2) beams.push({ key: `b-${groupIndex}-${level}-${start}`, x1: xs[start], x2: xs[k - 1], y })
-                else beams.push({ key: `b-${groupIndex}-${level}-${start}`, x1: xs[start], x2: xs[start] + TAB_LINE_GAP * 0.9, y })
+                else beams.push({ key: `b-${groupIndex}-${level}-${start}`, x1: xs[start], x2: xs[start] + (start === group.length - 1 ? -1 : 1) * Math.min(9, Math.abs(xs[start] - xs[start ? start - 1 : 1]) / 2), y })
                 start = -1
               }
             }
@@ -317,13 +327,10 @@ export default function TabScore({
         const sustainDashes: { key: string; x: number; y: number }[] = []
         measure.notes.forEach((note, index) => {
           if (note.kind === 'rest') return
-          const extraBeats = Math.floor(durationBeats(note) + 1e-6) - 1
+          const extraBeats = Math.floor(heldBeats(note) + 1e-6) - 1
           if (extraBeats <= 0) return
-          const pos = positionOf(note)
-          const span = note.strokeSpan
-          const y = span
-            ? top + ((Math.min(span.from, span.to) + Math.max(span.from, span.to)) / 2 - 1) * lineGap
-            : top + (Math.min(strings, pos.string) - 1) * lineGap
+          // Center the sustain mark in a gap so it cannot disappear into a string.
+          const y = top + (Math.floor(strings / 2) - 0.5) * lineGap
           for (let k = 1; k <= extraBeats; k++) {
             sustainDashes.push({ key: `${note.id}-${k}`, x: tabBeatX(measure, noteBeat[index] + k * beatScale, beatCount), y })
           }
@@ -494,6 +501,8 @@ export default function TabScore({
 
             {measure.notes.map((note, index) => {
               const x = noteX(index)
+              const showNumber = showFretNumbers || note.fretVisible
+              const fretLabel = (fret: number) => showNumber ? String(fret) : '×'
               const pos = positionOf(note)
               const fret = pos.fret
               const stringNum = Math.min(strings, pos.string)
@@ -501,7 +510,7 @@ export default function TabScore({
 
               const strumDir = note.ornaments.map(id => STRUM_MARK_DIR[id]).find(Boolean)
 
-              const harmonicText = !showFretNumbers ? null
+              const harmonicText = !showNumber ? null
                 : note.ornaments.includes('gt9')
                   ? `${fretLabel(fret)}<${fret + 12}>`
                   : note.ornaments.includes('gt8') || note.ornaments.includes('bs8') || note.ornaments.includes('uk9') ? `<${fretLabel(fret)}>` : null
@@ -526,7 +535,9 @@ export default function TabScore({
 
               const extraTones = note.chord.map(tone => {
                 const pitch = (tone.octave + 1) * 12 + STEP_SEMI[tone.step] + tone.alter
-                return { tone, position: guitarPosition(pitch, tuning) }
+                const position = tone.string && tone.fret != null && tuning[strings - tone.string] + tone.fret === pitch
+                  ? { string: tone.string, fret: tone.fret } : guitarPosition(pitch, tuning)
+                return { tone, position }
               })
 
               if (note.kind === 'rest' && note.chordHolder) return null
@@ -599,7 +610,7 @@ export default function TabScore({
                                 <>
                                   {rows.map((sy, si) => (
                                     <g key={`mute-${si}`}>
-                                      {showFretNumbers && <rect className="tab-fret-bg" x={x - 7} y={sy - 8.5} width={14} height={17} />}
+                                      {showNumber && <rect className="tab-fret-bg" x={x - 7} y={sy - 8.5} width={14} height={17} />}
                                       <path {...technique(note, 'gt27')} className="tab-dead-x" d={`M ${x - 2.6} ${sy - 5} L ${x + 2.6} ${sy + 5} M ${x + 2.6} ${sy - 5} L ${x - 2.6} ${sy + 5}`} />
                                     </g>
                                   ))}
@@ -611,22 +622,22 @@ export default function TabScore({
                               ? null
                               : <>
 
-                              {showFretNumbers && <rect className="tab-fret-bg" x={x - Math.max(7, (harmonicText ?? fretLabel(fret)).length * 5)} y={y - 8.5}
+                              {showNumber && <rect className="tab-fret-bg" x={x - Math.max(7, (harmonicText ?? fretLabel(fret)).length * 5)} y={y - 8.5}
                                 width={Math.max(14, (harmonicText ?? fretLabel(fret)).length * 10)} height={17} />}
                               {note.ornaments.includes('gt25') || note.ornaments.includes('bs4')
                                 ? <g {...technique(note, 'gt25', 'bs4')} className="tab-slap">
                                   <rect x={x - 6.5} y={y - 7.5} width={13} height={15} rx={1} fill="#fff" stroke="#111827" strokeWidth={1} />
                                   <path d={`M ${x - 3.2} ${y - 3.6} L ${x + 3.2} ${y + 3.6} M ${x + 3.2} ${y - 3.6} L ${x - 3.2} ${y + 3.6}`} fill="none" stroke="#111827" strokeWidth={1} strokeLinecap="round" />
                                 </g>
-                                : <text {...technique(note, 'gt8', 'gt9', 'bs8', 'uk9')} className={`tab-fret ${showFretNumbers ? '' : 'tab-fret-cross'}`} x={x} y={y} dominantBaseline="central">{harmonicText ?? fretLabel(fret)}</text>}
+                                : <text {...technique(note, 'gt8', 'gt9', 'bs8', 'uk9')} className={`tab-fret ${showNumber ? '' : 'tab-fret-cross'}`} x={x} y={y} dominantBaseline="central">{harmonicText ?? fretLabel(fret)}</text>}
                             </>}
                         </g>}
                   {note.kind !== 'rest' && !span && !note.ornaments.includes('gt27') && extraTones.map(({ tone, position }) => (
                     <g key={`${tone.step}${tone.alter}${tone.octave}`} className="tab-fret-group">
-                      {showFretNumbers && <rect className="tab-fret-bg" x={x - (String(position.fret).length > 1 ? 10 : 7)}
+                      {showNumber && <rect className="tab-fret-bg" x={x - (String(position.fret).length > 1 ? 10 : 7)}
                         y={top + (Math.min(strings, position.string) - 1) * lineGap - 8.5}
                         width={String(position.fret).length > 1 ? 20 : 14} height={17} />}
-                      <text className={`tab-fret tab-fret-extra ${showFretNumbers ? '' : 'tab-fret-cross'}`}
+                      <text className={`tab-fret tab-fret-extra ${showNumber ? '' : 'tab-fret-cross'}`}
                         x={x} y={top + (Math.min(strings, position.string) - 1) * lineGap} dominantBaseline="central">{fretLabel(position.fret)}</text>
                     </g>
                   ))}
@@ -648,8 +659,8 @@ export default function TabScore({
                   {note.ornaments.filter(id => MARK_BEND[id]).map(id => bendMark(note, { id }, x, y,
                     index + 1 < measure.notes.length ? noteX(index + 1) : null))}
 
-                  {(note.ornaments.includes('gt17') || note.ornaments.includes('uk3')) && <circle {...technique(note, 'gt17', 'uk3')} className="tab-cut-dot" cx={x} cy={y - 8} r={2.4} />}
-                  {note.ornaments.includes('gt18') && <circle {...technique(note, 'gt18')} className="tab-mute-ring" cx={x} cy={y - 8} r={2.6} />}
+                  {(note.ornaments.includes('gt17') || note.ornaments.includes('uk3')) && <circle {...technique(note, 'gt17', 'uk3')} className="tab-cut-dot" cx={x} cy={top - 15} r={2.4} />}
+                  {note.ornaments.includes('gt18') && <circle {...technique(note, 'gt18')} className="tab-mute-ring" cx={x} cy={top - 15} r={2.6} />}
 
                   {(note.ornaments.includes('gt26') || note.ornaments.includes('uk8') || note.ornaments.includes('bs7')) && (
                     <path {...technique(note, 'gt26', 'uk8', 'bs7')} className="tab-vibrato" stroke="#111827" strokeWidth={1} fill="none" strokeLinecap="round"

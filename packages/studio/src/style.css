@@ -2650,3 +2650,12 @@ button.pv-pill:hover { background: var(--wash); }
 .editor-studio .studio-drawer .advanced-row:has(> label > input[type=checkbox]) {display:flex;gap:16px;flex-wrap:wrap}
 .editor-studio .studio-drawer .sf-section-body .sf-pitch span:empty {display:none}
 .editor-studio .studio-drawer .sf-section-body .sf-colors label {text-align:start}
+
+/* Distinguish dynamics from instrument labels and fingering numbers. */
+.editor-studio .score-canvas :is([data-ornament^="dy"] text, text[data-mark^="dy"]) {
+  font-family: "Times New Roman", serif;
+  font-style: italic;
+  font-weight: 700;
+}
+.editor-studio .score-canvas :is([data-ornament="dy13"] text, [data-ornament="dy14"] text,
+  text[data-mark="dy13"], text[data-mark="dy14"]) { font-weight: 400; }

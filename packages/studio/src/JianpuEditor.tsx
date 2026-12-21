@@ -149,10 +149,14 @@ const measureBeatsOf = (measure: EditorMeasure, fallbackBeats: number) => {
   return Math.max(nominal, used)
 }
 
-const measureUnitsOf = (measure: EditorMeasure, fallbackBeats: number) => {
+// Every sustained beat occupies a separate column in numbered notation.
+const numberedUnits = (n: EditorNote) => !n.tuplet && n.kind !== 'rest' && (n.type === 'whole' || n.type === 'half')
+  ? durationBeats(n) * 1.55 : noteRatioBase(n)
+const numberedRatio = (n: EditorNote) => numberedUnits(n) + (n.extraLines || 0) * 1.5
+const measureUnitsOf = (measure: EditorMeasure, fallbackBeats: number, ratio = noteRatioOf) => {
   const beats = measureBeatsOf(measure, fallbackBeats)
   const used = measure.notes.reduce((sum, n) => sum + layoutBeatsOf(n), 0)
-  const noteUnits = measure.notes.reduce((sum, n) => sum + noteRatioOf(n), 0)
+  const noteUnits = measure.notes.reduce((sum, n) => sum + ratio(n), 0)
   const restBeats = measure.pickup ? 0 : Math.max(0, Math.ceil(beats - used - 1e-6))
   return noteUnits + restBeats * 1.5
 }
@@ -531,6 +535,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
   const [convertTarget, setConvertTarget] = useState<'jianpu' | 'functional' | 'chord' | 'guitar-finger' | 'guitar-song'>('jianpu')
   const tools = scoreTools(document.score, renderNotation)
   const { chord: chordScore, percussion: percussionKind, melody: extraAllowed } = tools
+  const unpitched = !!percussionKind && percussionKind !== 'handpan'
 
   const studioTabs = (chordScore
     ? [['chord', '和弦'], ['measure', '小节'], ['basic', '音符'], ['extra', '旋律'], ['text', '文本'], ['color', '着色']] as const
@@ -717,10 +722,10 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
     const id = currentMeasureId()
     const measure = document.measuresList().find(m => m.id === id)
     if (!measure) return
-    const overrides = document.score.style.lineOverrides.filter(l => l.measureNumber !== String(measure.number))
-    handleStyle({ lineOverrides: [...overrides, {
+    if (document.score.style.lineOverrides.some(l => l.measureNumber === String(measure.number))) return
+    handleStyle({ lineOverrides: [...document.score.style.lineOverrides, {
       measureNumber: String(measure.number), layout: 'follow', lyricMode: 'follow',
-      measuresPerLine: 0, afterSpacing: 0, partSpacing: 0, indent: 0, pageBreak: true,
+      measuresPerLine: 0, afterSpacing: 0, partSpacing: 0, indent: 0, pageBreak: false,
     }] })
     setStatus(`已在第 ${measure.number} 小节前换行`)
   }
@@ -849,14 +854,9 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
     const idx = measures.findIndex(m => m.id === id)
     if (idx < 0) return
     const overrides = document.score.style.lineOverrides
-    const numbers = measures.map(m => String(m.number))
-    const breakAt = new Set(overrides.filter(o => o.pageBreak).map(o => o.measureNumber))
-
-    let start = 0
-    for (let i = idx; i >= 0; i--) if (breakAt.has(numbers[i])) { start = i; break }
-    let end = measures.length - 1
-    for (let i = idx + 1; i < measures.length; i++) if (breakAt.has(numbers[i])) { end = i - 1; break }
-    const inRow = new Set(numbers.slice(start, end + 1))
+    const row = layout.find(item => item.id === id)?.line
+    const inRow = new Set(row === undefined ? [String(measures[idx].number)]
+      : layout.filter(item => item.line === row).map(item => String(item.number)))
     const removed = overrides.filter(o => inRow.has(o.measureNumber))
     if (!removed.length) {
       setStatus(`第 ${measures[idx].number} 小节所在行没有自定义设置，无需重置`)
@@ -1016,6 +1016,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
   const [voiceLayer, setVoiceLayer] = useState(1)
   const [inputCursor, setInputCursor] = useState<{ measureId: string; slot: number; pos?: number } | null>(null)
+  const entryCursor = useRef<typeof inputCursor>(null)
 
   const focusPart = (() => {
     const measureId = inputCursor?.measureId
@@ -1203,21 +1204,44 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
   const GRAND_STAFF_TOP_ROW_Y = 304 + extraHeader
 
-  const noteRatio = noteRatioOf
+  const noteRatio = renderNotation === 'jianpu' || mixedPartRows().length > 0 ? numberedRatio : noteRatioOf
 
-  const beatGroupRanges = (notes: EditorNote[]): [number, number][] => {
-    const groups: [number, number][] = []
-    let start = 0, sum = 0
-    for (let i = 0; i < notes.length; i++) {
-      sum += layoutBeatsOf(notes[i])
-      if (sum >= 1 - 1e-6 || i === notes.length - 1) {
-        groups.push([start, i]); start = i + 1; sum = 0
+  const metersById = useMemo(() => {
+    const units = new Map<string, { beats: number; beatType: number }>()
+    for (const part of document.partsList()) {
+      let meter = { beats: document.score.beats, beatType: document.score.beatType }
+      for (const m of part.measures) {
+        meter = m.timeChange ?? meter
+        units.set(m.id, meter)
       }
     }
-    return groups
-  }
+    return units
+  }, [document, version])
 
-  const measureBeats = (measure: EditorMeasure) => measureBeatsOf(measure, document.score.beats)
+  const meterChanges = useMemo(() => {
+    const changes = new Set<string>()
+    for (const part of document.partsList()) {
+      let { beats, beatType } = document.score
+      for (const measure of part.measures) {
+        const next = measure.timeChange
+        if (!next || (next.beats === beats && next.beatType === beatType)) continue
+        changes.add(measure.id)
+        beats = next.beats
+        beatType = next.beatType
+      }
+    }
+    return changes
+  }, [document, version])
+
+  const measureBeats = (measure: EditorMeasure) => {
+    const meter = metersById.get(measure.id) ?? document.score
+    return Math.max(measure.pickup ? 1e-6 : meter.beats * 4 / meter.beatType,
+      measure.notes.reduce((sum, n) => sum + layoutBeatsOf(n), 0))
+  }
+  const unitsInBar = (m: EditorMeasure) => {
+    const used = m.notes.reduce((s, n) => s + layoutBeatsOf(n), 0)
+    return m.notes.reduce((s, n) => s + noteRatio(n), 0) + Math.max(0, measureBeats(m) - used) * 1.5
+  }
 
   const graceExtraOf = (measure: EditorMeasure) =>
     measure.notes.reduce((sum, n) => sum + graceLeadWidth(n) + graceAfterWidth(n), 0)
@@ -1249,7 +1273,11 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
       for (const note of notes) {
         const beat = Math.min(beatCount - 1, Math.max(0, Math.floor(abs + 1e-6)))
         const intra = units[beat]
-        units[beat] += noteRatioBase(note)
+        const sustain = note.type === 'half' || note.type === 'whole'
+        units[beat] += sustain ? 1.55 : noteRatioBase(note)
+        if (sustain) {
+          for (let k = 1; k < durationBeats(note) && beat + k < beatCount; k++) units[beat + k] += 1.55
+        }
         entries.push({ beat, intra, note })
 
         for (let k = 1; k <= (note.extraLines || 0); k++) {
@@ -1270,7 +1298,9 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
     const offsets = rows.map(row => row.entries.map(entry => beatStarts[entry.beat] + entry.intra * unitX))
     const extraLineOffsets = rows.map(row => row.entries.map(entry => {
       const list: number[] = []
-      for (let k = 1; k <= (entry.note.extraLines || 0); k++) {
+      const sustained = entry.note.kind !== 'rest' && (entry.note.type === 'half' || entry.note.type === 'whole')
+        ? Math.round(durationBeats(entry.note)) - 1 : 0
+      for (let k = 1; k <= sustained + (entry.note.extraLines || 0); k++) {
         const bk = Math.min(beatCount - 1, entry.beat + k)
         list.push(beatStarts[bk])
       }
@@ -1279,29 +1309,35 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
     return { offsets, extraLineOffsets, beatStarts, maxUnits, end: cursor }
   }
   const sharedLayoutEligible = (main: EditorMeasure | Placed, ext: EditorMeasure | undefined): ext is EditorMeasure => {
-    if (!ext) return false
+    if (!ext?.notes.length) return false
     const beatsMain = measureBeatsOf(main, document.score.beats)
     const beatsExt = measureBeatsOf(ext, document.score.beats)
     if (Math.abs(beatsMain - beatsExt) > 1e-6) return false
-    const bad = (note: EditorNote) => note.type === 'half' || note.type === 'whole' || !!note.tuplet || note.grace.length > 0
+    const bad = (note: EditorNote) => !!note.tuplet || note.grace.length > 0
     if (main.notes.some(bad) || ext.notes.some(bad)) return false
     return true
   }
 
-  const underlineGroups = (notes: EditorNote[], offsets: number[], measureX: number): { x1: number; x2: number; line: number }[] => {
+  const underlineGroups = (measure: EditorMeasure, offsets: number[], measureX: number) => {
     const lines: { x1: number; x2: number; line: number }[] = []
-    const level = (t: string) => t === 'eighth' ? 1 : t === '16th' ? 2 : t === '32nd' ? 3 : t === '64th' ? 4 : 0
-
-    const groups = beatGroupRanges(notes)
-    for (const [s, e] of groups) {
-      const maxLv = Math.max(...notes.slice(s, e + 1).map(n => level(n.type)))
-      for (let line = 0; line < maxLv; line++) {
-        const covered: number[] = []
-        for (let i = s; i <= e; i++) if (level(notes[i].type) > line) covered.push(i)
-        if (!covered.length) continue
-        const x1 = measureX + offsets[covered[0]] - STUDIO_CHAR_W * 0.5
-        const x2 = measureX + offsets[covered[covered.length - 1]] + STUDIO_CHAR_W * 0.5
-        lines.push({ x1, x2, line })
+    const { notes } = measure
+    const meter = metersById.get(measure.id) ?? document.score
+    const unit = beatLayout(meter.beats, meter.beatType).unit
+    let time = 0
+    const beats = notes.map(n => {
+      const beat = Math.floor(time / unit + 1e-6)
+      time += layoutBeatsOf(n)
+      return beat
+    })
+    const levels = notes.map(n => ['eighth', '16th', '32nd', '64th'].indexOf(n.type) + 1)
+    // Split each depth independently, so a shorter note never extends a
+    // second underline across an intervening eighth.
+    for (let line = 0; line < 4; line++) {
+      for (let i = 0; i < notes.length; i++) {
+        if (levels[i] <= line) continue
+        const x1 = measureX + offsets[i] - STUDIO_CHAR_W * 0.5
+        while (levels[i + 1] > line && beats[i + 1] === beats[i]) i++
+        lines.push({ x1, x2: measureX + offsets[i] + STUDIO_CHAR_W * 0.5, line })
       }
     }
     return lines
@@ -1344,6 +1380,12 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
   const melodyBandEverywhere = studio && !previewMode && toolTab === 'text'
   const layout = useMemo<Placed[]>(() => {
+    const lineRules = new Map(document.score.style.lineOverrides.map(rule => [String(rule.measureNumber), rule]))
+    const rowLimit = (first: EditorMeasure | undefined, fallback: number) => {
+      const count = lineRules.get(String(first?.number))?.measuresPerLine
+      return count && count > 0 ? Math.min(8, count) : fallback
+    }
+    const equalRow = (measure?: EditorMeasure) => lineRules.get(String(measure?.number))?.layout === 'equal'
     void version // 音符增删/撤销后触发重绘
     void freeDrag // P5：自由旋律拖动时实时重算坐标
     const visibleParts = document.partsList().filter(partInActiveScope)
@@ -1443,14 +1485,13 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
       const uniqueParts: EditorPart[] = []
       mixedRows.forEach(row => { if (!uniqueParts.includes(row.part)) uniqueParts.push(row.part) })
       const columnCount = Math.min(...uniqueParts.map(part => part.measures.length))
-      const breakNumbers = new Set(document.score.style.lineOverrides.filter(line => line.pageBreak).map(line => String(line.measureNumber)))
       const chunks: number[][] = []
       let pending: number[] = []
       for (let ci = 0; ci < columnCount; ci++) {
         const number = uniqueParts[0].measures[ci]?.number
-        if (pending.length && number && breakNumbers.has(String(number))) { chunks.push(pending); pending = [] }
+        if (pending.length && number && lineRules.has(String(number))) { chunks.push(pending); pending = [] }
         pending.push(ci)
-        if (pending.length >= MAX_PER_LINE) { chunks.push(pending); pending = [] }
+        if (pending.length >= rowLimit(uniqueParts[0].measures[pending[0]], MAX_PER_LINE)) { chunks.push(pending); pending = [] }
       }
       if (pending.length) chunks.push(pending)
 
@@ -1521,7 +1562,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
         const paperAvail = 1140 - indent - MIXED_RIGHT
         const unitsOfCol = idxs.map(ci => Math.max(1e-6, ...uniqueParts.map(part => {
           const measure = part.measures[ci]
-          return measure ? measureUnitsOf(measure, document.score.beats) : 0
+          return measure ? measureUnitsOf(measure, document.score.beats, numberedRatio) : 0
         })))
         const totalUnits = unitsOfCol.reduce((sum, value) => sum + value, 0) || 1
         const beatsOfCol = (ci: number) => Math.max(document.score.beats || 4, ...uniqueParts.map(part => {
@@ -1548,7 +1589,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
         const columns: { x: number; width: number }[] = []
         idxs.forEach((ci, k) => {
           const gaps = Math.max(0, beatsOfCol(ci) - 1)
-          const width = unitsOfCol[k] * unitX + FIXED + gaps * beatGap + graceOfCol(ci) + (k === 0 ? headerBonus : 0)
+          const width = equalRow(uniqueParts[0].measures[idxs[0]]) ? paperAvail / idxs.length : unitsOfCol[k] * unitX + FIXED + gaps * beatGap + graceOfCol(ci) + (k === 0 ? headerBonus : 0)
           columns.push({ x, width })
           x += width
         })
@@ -1578,16 +1619,19 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
             const measure = row.part.measures[ci]
             if (!measure) return
             const col = columns[k]
+            const localUnit = equalRow(uniqueParts[0].measures[idxs[0]])
+              ? Math.max(0.2, (col.width - FIXED - Math.max(0, beatsOfCol(ci)-1)*beatGap - graceOfCol(ci) - (k === 0 ? headerBonus : 0)) / unitsOfCol[k])
+              : unitX
             if (row.notation === 'staff') {
               ordered.push({
-                ...measure, x: col.x, y: baseline, width: col.width, beatWidth: BEAT_W, unitX, beatGap,
+                ...measure, x: col.x, y: baseline, width: col.width, beatWidth: BEAT_W, unitX: localUnit, beatGap,
                 row: { key: row.key, partId: row.part.id, notation: 'staff', role: row.role }, line: chunkIndex,
               })
             } else {
 
               const leadX = k === 0 ? Math.max(0, headerBonus - 26) : 0
               ordered.push({
-                ...measure, x: col.x + 12, y: baseline, width: col.width, beatWidth: BEAT_W, unitX, beatGap,
+                ...measure, x: col.x + 12, y: baseline, width: col.width, beatWidth: BEAT_W, unitX: localUnit, beatGap,
                 row: { key: row.key, partId: row.part.id, notation: 'jianpu', role: row.role },
                 ...(leadX ? { leadX } : {}), line: chunkIndex,
               })
@@ -1633,15 +1677,21 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
           const beat = Math.floor(start + 1e-6)
           if (n.kind === 'note') {
             counts[beat] = (counts[beat] || 0) + 1
-            width = Math.max(width, counts[beat] * 22)
+            width = Math.max(width, counts[beat] * (document.score.style.measuresPerLine && counts[beat] === 2 ? 19 : 22))
           }
-          if (n.chordSymbol) width = Math.max(width, chordBoxWidthOf(n.chordSymbol, document.score.chordBox.fontSize) + 6)
+          // ChordScore fits long labels inside their own cells for fixed-width rows.
+          // Only automatic layout should wrap the entire row for a single wide label.
+          if (n.chordSymbol && !document.score.style.measuresPerLine) {
+            width = Math.max(width, chordBoxWidthOf(n.chordSymbol, document.score.chordBox.fontSize) + 6)
+          }
           start += heldBeats(n) * (m.timeChange?.beatType || document.score.beatType) / 4
         }
         return width
       })
       for (let rowStart = 0, lineIndex = 0; rowStart < measures.length; lineIndex++) {
-        const row = measures.slice(rowStart, rowStart + MAX_PER_LINE)
+        const row = measures.slice(rowStart, rowStart + rowLimit(measures[rowStart], MAX_PER_LINE))
+        const nextRule = row.findIndex((m, i) => i > 0 && lineRules.has(String(m.number)))
+        if (nextRule > 0) row.length = nextRule
         while (row.length > 1 && Math.max(...minCellWidth.slice(rowStart, rowStart + row.length)) *
           row.reduce((sum, m) => sum + cellsOf(m), 0) > paperAvail) row.pop()
         rowStart += row.length
@@ -1663,23 +1713,23 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
     const stackParts = stackedJianpuParts()
     if (stackParts.length >= 2) {
       const BEAT_W = STUDIO_BEAT_W
-      const paperAvail = 1140 - indent * 2
+      const labelSpace = Math.max(0, ...stackParts.map(p => p.showName ? Math.min(136, p.name.length * 18 + 36) - indent : 0))
+      const paperAvail = 1140 - indent * 2 - labelSpace
       const ROW_STEP = 84
       const PART_ROW_GAP = Math.max(96, verseDepth + 60) + partGap
       const MAX_PER_LINE = Math.max(1, Math.min(8, document.score.style.measuresPerLine || 4))
       const FIXED = STUDIO_NOTE_PAD + STUDIO_MEASURE_TAIL
       const MIN_BEAT_GAP = 6
       const columnCount = Math.max(...stackParts.map(part => part.measures.length))
-      const breakNumbers = new Set(document.score.style.lineOverrides.filter(line => line.pageBreak).map(line => String(line.measureNumber)))
       const chunks: number[][] = []
       let pending: number[] = []
       for (let ci = 0; ci < columnCount; ci++) {
         const number = stackParts[0].measures[ci]?.number
         const demand = (k: number) => Math.max(0, ...stackParts.map(p => lyricDemand(p.measures[k])))
         const full = pending.reduce((w, k) => w + demand(k), demand(ci)) > 900
-        if (pending.length && (full || (number && breakNumbers.has(String(number))))) { chunks.push(pending); pending = [] }
+        if (pending.length && (full || (number && lineRules.has(String(number))))) { chunks.push(pending); pending = [] }
         pending.push(ci)
-        if (pending.length >= MAX_PER_LINE) { chunks.push(pending); pending = [] }
+        if (pending.length >= rowLimit(stackParts[0].measures[pending[0]], MAX_PER_LINE)) { chunks.push(pending); pending = [] }
       }
       if (pending.length) chunks.push(pending)
       const placed = new Map<string, Placed>()
@@ -1690,7 +1740,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
       chunks.forEach((idxs, chunkIndex) => {
         const unitsOfCol = idxs.map(ci => Math.max(1e-6, ...stackParts.map(part => {
           const measure = part.measures[ci]
-          return measure ? measureUnitsOf(measure, document.score.beats) : 0
+          return measure ? unitsInBar(measure) : 0
         })))
         const totalUnits = unitsOfCol.reduce((sum, value) => sum + value, 0) || 1
         const beatsOfCol = (ci: number) => {
@@ -1698,12 +1748,22 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
           return measure ? measureBeats(measure) : document.score.beats
         }
         const gapsTotal = idxs.reduce((sum, ci) => sum + Math.max(0, beatsOfCol(ci) - 1), 0)
+        // Reserve one shared pickup area per column, so a meter change or
+        // repeat on one part never shifts it out of sync with its neighbours.
+        const leads = idxs.map((ci, k) => {
+          const bars = stackParts.map(part => part.measures[ci]).filter(Boolean)
+          const meter = bars.some(m => meterChanges.has(m.id))
+          const repeat = bars.some(m => m.barline?.style === 'repeat-left' || m.barline?.style === 'repeat-both')
+          return (meter ? (k === 0 ? 18 : 9) : 0) + (repeat ? (k === 0 ? 16 : 6) : 0)
+        })
+        const available = paperAvail - leads.reduce((sum, lead) => sum + lead, 0)
         const G0 = paperAvail * STUDIO_MEASURE_FIXED
-        let beatGap = Math.max(MIN_BEAT_GAP, (G0 - FIXED) / Math.max(1, gapsTotal / idxs.length))
-        let unitX = (paperAvail - idxs.length * FIXED - gapsTotal * beatGap) / totalUnits
-        if (unitX < 6) {
+        let beatGap = Math.min(12, Math.max(MIN_BEAT_GAP, (G0 - FIXED) / Math.max(1, gapsTotal / idxs.length)))
+        let unitX = (available - idxs.length * FIXED - gapsTotal * beatGap) / totalUnits
+        // Leave a full digit and side bearings for dense numbered runs before widening beat gaps.
+        if (unitX < 16) {
           beatGap = MIN_BEAT_GAP
-          unitX = Math.max(0.2, (paperAvail - idxs.length * FIXED - gapsTotal * beatGap) / totalUnits)
+          unitX = Math.max(0.2, (available - idxs.length * FIXED - gapsTotal * beatGap) / totalUnits)
         }
         const isLastRow = chunkIndex === chunks.length - 1
         if (isLastRow && document.score.style.lastLineRagged && prevUnitX > 0) {
@@ -1712,28 +1772,32 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
         }
         prevUnitX = unitX
         prevBeatGap = beatGap
-        let x = indent
-        const columnBox = new Map<number, { x: number; width: number }>()
+        let x = indent + labelSpace
+        const columnBox = new Map<number, { x: number; width: number; leadX: number }>()
         idxs.forEach((ci, k) => {
           const gaps = Math.max(0, beatsOfCol(ci) - 1)
-          const width = unitsOfCol[k] * unitX + FIXED + gaps * beatGap
-          columnBox.set(ci, { x, width })
+          const width = equalRow(stackParts[0].measures[idxs[0]]) ? paperAvail / idxs.length : unitsOfCol[k] * unitX + FIXED + gaps * beatGap + leads[k]
+          columnBox.set(ci, { x, width, leadX: leads[k] })
           x += width
         })
         let systemDepth = 0
-        stackParts.forEach((part, partIndex) => {
+        // A per-measure visibility rule collapses a part only for complete systems.
+        const visibleRows = stackParts.filter(part => !idxs.every(ci =>
+          part.localHiddenMeasures?.includes(Number(part.measures[ci]?.number))))
+        const systemParts = visibleRows.length ? visibleRows : stackParts
+        systemParts.forEach((part, partIndex) => {
           const y = rowY + partIndex * PART_ROW_GAP
           idxs.forEach(ci => {
             const measure = part.measures[ci]
             if (!measure) return
             const col = columnBox.get(ci)!
-            const ownUnits = Math.max(1e-6, measureUnitsOf(measure, document.score.beats))
+            const ownUnits = Math.max(1e-6, unitsInBar(measure))
             const ownGaps = Math.max(0, measureBeats(measure) - 1)
-            const ownUnitX = Math.max(1.2, (col.width - FIXED - ownGaps * beatGap - graceExtraOf(measure)) / ownUnits)
-            const placedMeasure: Placed = { ...measure, x: col.x, y, width: col.width, beatWidth: BEAT_W, unitX: ownUnitX, beatGap, line: chunkIndex }
+            const ownUnitX = Math.max(1.2, (col.width - col.leadX - FIXED - ownGaps * beatGap - graceExtraOf(measure)) / ownUnits)
+            const placedMeasure: Placed = { ...measure, x: col.x, y, leadX: col.leadX, width: col.width, beatWidth: BEAT_W, unitX: ownUnitX, beatGap, line: chunkIndex }
             placed.set(measure.id, placedMeasure)
             ordered.push(placedMeasure)
-            if (partIndex === stackParts.length - 1) {
+            if (partIndex === systemParts.length - 1) {
               for (const note of measure.notes) {
                 const lyricRows = Math.max(note.lyric ? 1 : 0, note.lyricLines.length)
                 if (note.ornaments.some(ornament => (ORNAMENT_SLOT[ornament] || 'top') === 'bottom')) {
@@ -1745,7 +1809,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
             }
           })
         })
-        rowY += (stackParts.length - 1) * PART_ROW_GAP + Math.max(ROW_STEP, systemDepth + 66, systemDepth ? systemDepth + 37 : 0) + lineExtra + (rowGrow[chunkIndex] || 0)
+        rowY += (systemParts.length - 1) * PART_ROW_GAP + Math.max(ROW_STEP, systemDepth + 66, systemDepth ? systemDepth + 37 : 0) + lineExtra + (rowGrow[chunkIndex] || 0)
       })
       return ordered
     }
@@ -1771,7 +1835,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
           let lo = 99
           let hi = -99
           let hasPedal = false
-          if (measure.pedal) hasPedal = true
+          if (measure.pedal || measure.notes.some(n => n.ornaments.some(id => id === 'pn6' || id === 'pn7'))) hasPedal = true
           for (const note of measure.notes) {
             if (note.kind === 'rest') continue
             const s = stepOf(note.step, note.octave, clef)
@@ -1785,16 +1849,15 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
           }
           return { lo, hi, hasPedal }
         }))
-        const breakNumbers = new Set(document.score.style.lineOverrides.filter(line => line.pageBreak).map(line => String(line.measureNumber)))
         const chunks: number[][] = []
         let pending: number[] = []
         for (let ci = 0; ci < columnCount; ci++) {
           const number = staffParts[0].measures[ci]?.number
           const demand = (k: number) => Math.max(0, ...staffParts.map(p => lyricDemand(p.measures[k])))
           const full = pending.reduce((w, k) => w + demand(k), demand(ci)) > 900
-          if (pending.length && (full || (number && breakNumbers.has(String(number))))) { chunks.push(pending); pending = [] }
+          if (pending.length && (full || (number && lineRules.has(String(number))))) { chunks.push(pending); pending = [] }
           pending.push(ci)
-          if (pending.length >= MAX_PER_LINE) { chunks.push(pending); pending = [] }
+          if (pending.length >= rowLimit(staffParts[0].measures[pending[0]], MAX_PER_LINE)) { chunks.push(pending); pending = [] }
         }
         if (pending.length) chunks.push(pending)
         const placed = new Map<string, Placed>()
@@ -1807,7 +1870,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
           const paperAvail = 1140 - indent - GRAND_STAFF_RIGHT
           const unitsOfCol = idxs.map(ci => Math.max(1e-6, ...staffParts.map(part => {
             const measure = part.measures[ci]
-            return measure ? measureUnitsOf(measure, document.score.beats) : 0
+            return measure ? measureUnitsOf(measure, document.score.beats, noteRatio) : 0
           })))
           const totalUnits = unitsOfCol.reduce((sum, value) => sum + value, 0) || 1
           const beatsOfCol = (ci: number) => Math.max(...staffParts.map(part => {
@@ -1841,7 +1904,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
           const columnBox = new Map<number, { x: number; width: number }>()
           idxs.forEach((ci, k) => {
             const gaps = Math.max(0, beatsOfCol(ci) - 1)
-            const width = unitsOfCol[k] * unitX + FIXED + gaps * beatGap + graceOfCol(ci) + (k === 0 ? headerBonus : 0)
+            const width = equalRow(staffParts[0].measures[idxs[0]]) ? paperAvail / idxs.length : unitsOfCol[k] * unitX + FIXED + gaps * beatGap + graceOfCol(ci) + (k === 0 ? headerBonus : 0)
             columnBox.set(ci, { x, width })
             x += width
           })
@@ -1851,7 +1914,11 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
               const measure = part.measures[ci]
               if (!measure) return
               const col = columnBox.get(ci)!
-              const placedMeasure: Placed = { ...measure, x: col.x, y, width: col.width, beatWidth: BEAT_W, unitX, beatGap, line: chunkIndex }
+              const k = idxs.indexOf(ci)
+              const localUnit = equalRow(staffParts[0].measures[idxs[0]])
+                ? Math.max(0.2, (col.width - FIXED - Math.max(0, beatsOfCol(ci)-1)*beatGap - graceOfCol(ci) - (k === 0 ? headerBonus : 0)) / unitsOfCol[k])
+                : unitX
+              const placedMeasure: Placed = { ...measure, x: col.x, y, width: col.width, beatWidth: BEAT_W, unitX: localUnit, beatGap, line: chunkIndex }
               placed.set(measure.id, placedMeasure)
               ordered.push(placedMeasure)
             })
@@ -1977,7 +2044,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
         const beats = Math.max(1, Math.round(measureBeatsOf(m, document.score.beats)))
         return beatSharedLayout([m.notes, extMeasure.notes], beats, 1, 0).maxUnits.reduce((sum, value) => sum + value, 0)
       }
-      const base = Math.max(measureUnitsOf(m, document.score.beats), renderNotation === 'tab' ? tabMarkWidth(m.notes) / 11 : 0)
+      const base = Math.max(measureUnitsOf(m, document.score.beats, noteRatio), renderNotation === 'tab' ? tabMarkWidth(m.notes) / 11 : 0)
 
       if (renderNotation !== 'tab' || !m.notes.some(n => n.tuplet)) return base
       const divisions = (m.timeChange?.beatType || document.score.beatType) / 4
@@ -2020,22 +2087,22 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
       const FIXED_NATURAL = STUDIO_NOTE_PAD + STUDIO_MEASURE_TAIL
       let rowWidth = 0
       measures.forEach((measure, i) => {
-        const pageBreak = document.score.style.lineOverrides.some(l => l.pageBreak && String(l.measureNumber) === String(measure.number))
+        const rowBreak = lineRules.has(String(measure.number))
         const gaps = Math.max(0, measureBeatsOf(measure, document.score.beats) - 1)
         const natural = Math.max(lyricDemand(measure), units[i] * TAB_NATURAL_UNIT_X + FIXED_NATURAL + gaps * TAB_NATURAL_BEAT_GAP + graceExtraOf(measure))
         const wouldOverflow = row.length > 0 && rowWidth + natural > paperAvail
-        if (row.length && (pageBreak || wouldOverflow)) { rows.push(row); row = []; rowWidth = 0 }
+        if (row.length && (rowBreak || wouldOverflow)) { rows.push(row); row = []; rowWidth = 0 }
         row.push(i)
         rowWidth += natural
       })
       if (row.length) rows.push(row)
     } else {
       measures.forEach((measure, i) => {
-        const pageBreak = document.score.style.lineOverrides.some(l => l.pageBreak && String(l.measureNumber) === String(measure.number))
+        const rowBreak = lineRules.has(String(measure.number))
         const demand = row.reduce((w, k) => w + lyricDemand(measures[k]), lyricDemand(measure))
-        if (row.length && (pageBreak || demand > paperAvail)) { rows.push(row); row = [] }
+        if (row.length && (rowBreak || demand > paperAvail)) { rows.push(row); row = [] }
         row.push(i)
-        if (row.length >= MAX_PER_LINE) { rows.push(row); row = [] }
+        if (row.length >= rowLimit(measures[row[0]], MAX_PER_LINE)) { rows.push(row); row = [] }
       })
       if (row.length) rows.push(row)
     }
@@ -2068,7 +2135,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
       const fixedTotal = idxs.length * FIXED + graceExtraTotal
       let beatGap = Math.max(MIN_BEAT_GAP, (G0 - FIXED) / Math.max(1, gapsTotal / idxs.length))
       let unitX = (paperAvail - fixedTotal - gapsTotal * beatGap) / totalUnits
-      if (unitX < 6) {
+      if (unitX < (renderNotation === 'jianpu' ? 16 : 6)) {
         beatGap = MIN_BEAT_GAP
         unitX = Math.max(0.2, (paperAvail - fixedTotal - gapsTotal * beatGap) / totalUnits)
       }
@@ -2084,9 +2151,11 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
       const rowTop = rowTopOf(idxs)
       for (const i of idxs) {
         const gaps = Math.max(0, beatsOf(i) - 1)
-        const width = units[i] * unitX + FIXED + gaps * beatGap + graceExtraOf(measures[i])
+        const fixed = FIXED + gaps * beatGap + graceExtraOf(measures[i])
+        const width = equalRow(measures[idxs[0]]) ? paperAvail / idxs.length : units[i] * unitX + fixed
+        const perUnit = Math.max(0.2, (width - fixed) / Math.max(1e-6, units[i]))
 
-        placed.set(measures[i].id, { ...measures[i], x, y: rowY, width, beatWidth: BEAT_W, unitX, beatGap, chordLift: rowChordLift, annTop: rowTop, line })
+        placed.set(measures[i].id, { ...measures[i], x, y: rowY, width, beatWidth: BEAT_W, unitX: perUnit, beatGap, chordLift: rowChordLift, annTop: rowTop, line })
         rowLyricById.set(measures[i].id, rowHasLyric)
         x += width
       }
@@ -2269,7 +2338,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
         let x = 0
         let row = 0
         for (const measure of part.measures) {
-          const unitsOf = measureUnitsOf(measure, document.score.beats)
+          const unitsOf = measureUnitsOf(measure, document.score.beats, noteRatio)
           const gaps = Math.max(0, measureBeatsOf(measure, document.score.beats) - 1)
           const width = Math.max(90, unitsOf * unitX + FREE_FIXED + gaps * beatGap)
           if (x > 0 && x + width > maxWidth) { x = 0; row += 1 }
@@ -2295,13 +2364,20 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
   const tonicByMeasureId = useMemo(() => {
     const map = new Map<string, string>()
-    let fifths = document.score.fifths
-    for (const measure of layout) {
-      if (measure.keyChange !== null && measure.keyChange !== undefined) fifths = measure.keyChange
-      map.set(measure.id, KEY_BY_FIFTHS[fifths] || document.score.tonic)
+    // A rendered system interleaves parts. Resolve each part in musical order,
+    // including offscreen bars and local key changes in extension voices.
+    for (const part of document.partsList()) {
+      let fifths = document.score.fifths
+      const parent = part.extensionParent ? document.getPart(part.extensionParent) : undefined
+      part.measures.forEach((measure, index) => {
+        fifths = measure.keyChange ?? parent?.measures[index]?.keyChange ?? fifths
+        map.set(measure.id, KEY_BY_FIFTHS[fifths] || document.score.tonic)
+      })
     }
     return map
-  }, [document, layout])
+  }, [document, version])
+  const keyboardMeasureId = inputCursor?.measureId ?? (selected ? document.noteMeasure(selected.id)?.id : undefined)
+  const keyboardTonic = tonicByMeasureId.get(keyboardMeasureId ?? '') ?? document.score.tonic
 
   const jianpuSharedLayouts = useMemo(() => {
     void version
@@ -2317,7 +2393,50 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
   }, [document, version, layout, extMeasureByParentId, renderNotation])
 
+  // Align simultaneous onsets in compound meters. Durations are measured
+  // in quarter notes, while the notated beat spans three eighths.
+  const compoundOffsets = useMemo(() => {
+    const result = new Map<string, number[]>()
+    const columns = new Map<string, Placed[]>()
+    for (const m of layout) {
+      const meter = metersById.get(m.id)
+      if (!meter || beatLayout(meter.beats, meter.beatType).unit !== 1.5 || m.free || m.splitChild ||
+          jianpuSharedLayouts.has(m.id) || graceExtraOf(m)) continue
+      const key = m.line + '/' + m.number + '/' + m.x
+      const list = columns.get(key) || []
+      list.push(m)
+      columns.set(key, list)
+    }
+    for (const bars of columns.values()) {
+      const times = bars.map(m => {
+        let t = 0
+        return m.notes.map(n => {
+          const onset = Math.round(t * 1e6) / 1e6
+          t += layoutBeatsOf(n)
+          return onset
+        })
+      })
+      const onsets = [...new Set(times.flat())].sort((a,b) => a - b)
+      if (!onsets.length) continue
+      const lead = bars[0].leadX || (bars.some(m => meterChanges.has(m.id)) ? 10 : 0)
+      const weights = onsets.map((t, i) => {
+        const end = onsets[i+1] ?? measureBeats(bars[0])
+        return Math.max(0.72, Math.sqrt(Math.max(0, end - t))) + (end % 1.5 === 0 ? 0.28 : 0)
+      })
+      const unit = Math.max(0, bars[0].width - STUDIO_NOTE_PAD - lead) / weights.reduce((a,b) => a+b, 0)
+      const offsets = new Map<number, number>()
+      let x = STUDIO_NOTE_PAD + lead
+      onsets.forEach((t, i) => {
+        offsets.set(t,x)
+        x += weights[i] * unit
+      })
+      bars.forEach((bar,i) => result.set(bar.id,times[i].map(t => offsets.get(t)!)))
+    }
+    return result
+  }, [layout, metersById, meterChanges, jianpuSharedLayouts])
   const offsetsOfPlaced = (measure: Placed): number[] => {
+    const compound = compoundOffsets.get(measure.id)
+    if (compound) return compound
     const leadX = measure.leadX || 0
     const shared = jianpuSharedLayouts.get(measure.id)
     return shared
@@ -2381,14 +2500,20 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
   }, [document, version, layout, renderNotation, jianpuSharedLayouts])
 
   const stackedRenderParts = stackedJianpuParts()
-  const stackTopPartId = stackedRenderParts[0]?.id
+  const stackLines = new Map<number, Set<number>>()
+  if (studio && stackedRenderParts.length >= 2) {
+    for (const measure of layout) {
+      if (measure.line === undefined) continue
+      const positions = stackLines.get(measure.line) ?? new Set<number>()
+      positions.add(measure.y)
+      stackLines.set(measure.line, positions)
+    }
+  }
   const stackBraceRows = (() => {
-    if (!studio || stackedRenderParts.length < 2) return [] as { x: number; top: number; bottom: number }[]
-    const ys = Array.from(new Set(layout.map(item => item.y))).sort((a, b) => a - b)
     const rows: { x: number; top: number; bottom: number }[] = []
-    for (let i = 0; i < ys.length; i += stackedRenderParts.length) {
-      const chunk = ys.slice(i, i + stackedRenderParts.length)
-      if (chunk.length >= 2) {
+    for (const positions of stackLines.values()) {
+      const chunk = Array.from(positions).sort((a, b) => a - b)
+      if (chunk.length) {
         const lineStart = layout.filter(item => item.y === chunk[0])
         const firstX = lineStart.length ? Math.min(...lineStart.map(item => item.x)) : STUDIO_SIDE_INDENT
         rows.push({
@@ -2430,6 +2555,29 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
   const mixedRows = mixedPartRows()
   const mixedMode = mixedRows.length > 0
+  // Keep a single background behind all staves of the same system.
+  const systemBands = useMemo(() => {
+    if (!studio || chordScore || !document.score.style.lineOverrides.some(rule => rule.background)) return []
+    const rows = new Map<number, { number: string; top: number; bottom: number }>()
+    for (const m of layout) {
+      if (m.free || m.line === undefined) continue
+      const row = rows.get(m.line) || { number: String(m.number), top: m.y, bottom: m.y }
+      row.top = Math.min(row.top, m.y)
+      row.bottom = Math.max(row.bottom, m.y)
+      rows.set(m.line, row)
+    }
+    const systems = Array.from(rows.values()).sort((a,b) => a.top - b.top)
+    return systems.flatMap((row,i) => {
+      const fill = document.score.style.lineOverrides.find(rule => String(rule.measureNumber) === row.number)?.background
+      if (!fill) return []
+      const prev = systems[i-1], next = systems[i+1]
+      const bottom = row.bottom + (renderNotation === 'tab' ? 90 : 50)
+      const top = row.top - 34
+      const y = prev ? Math.max(top, (prev.bottom + row.top)/2) : top
+      const end = next ? Math.min(bottom,(next.top + row.bottom)/2) : bottom
+      return [{ y, height: Math.max(0,end-y), fill }]
+    })
+  }, [layout, studio, chordScore, document, version, renderNotation])
   const jianpuLayout = mixedMode ? layout.filter(measure => measure.row?.notation === 'jianpu') : layout
 
   const ranges = new Map<string, SlideEnd>()
@@ -2627,7 +2775,11 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
   }, [studio, previewMode])
   useEffect(() => {
     const recompute = () => {
-      if (!studio || toolTab !== 'measure' || previewMode) { setMeasureBarPos(null); return }
+      if (!studio || toolTab !== 'measure' || previewMode) {
+        // Avoid queuing a passive update on every keystroke when the bar is already closed.
+        if (measureBarPos !== null) setMeasureBarPos(null)
+        return
+      }
       const svg = scoreSvgRef.current
       const target = layout.find(measure => measure.id === measureTargetId)
       if (!svg || !target) { setMeasureBarPos(null); return }
@@ -3340,9 +3492,9 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
       }
       const measure = list[index]
       if (!measure) break
-      const beats = measure.timeChange?.beats || document.score.beats || 4
+      const beats = metersById.get(measure.id)?.beats || measure.timeChange?.beats || document.score.beats || 4
 
-      const cut = beatLayout(beats, measure.timeChange?.beatType || document.score.beatType || 4)
+      const cut = beatLayout(beats, metersById.get(measure.id)?.beatType || measure.timeChange?.beatType || document.score.beatType || 4)
       const capacity = cut.count * cut.unit
 
       const used = measure.notes.reduce((s, n) => {
@@ -3400,8 +3552,8 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
   const ensureRestAtBeat = (measureId: string, slot: number, voice: number): string | undefined => {
     const measure = document.measuresList().find(m => m.id === measureId)
     if (!measure) return undefined
-    const layout = beatLayout(measure.timeChange?.beats || document.score.beats || 4,
-      measure.timeChange?.beatType || document.score.beatType || 4)
+    const layout = beatLayout(metersById.get(measure.id)?.beats || measure.timeChange?.beats || document.score.beats || 4,
+      metersById.get(measure.id)?.beatType || measure.timeChange?.beatType || document.score.beatType || 4)
     const slotPos = slot * layout.unit
     const voiceNotes = measure.notes.filter(n => (n.voice || 1) === voice)
     let afterId: string | undefined
@@ -3467,8 +3619,8 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
     const cursorMeasure = cursor ? document.measuresList().find(m => m.id === cursor.measureId) : undefined
     const cursorLayout = cursorMeasure
-      ? inputLayout(cursorMeasure.timeChange?.beats || document.score.beats || 4,
-        cursorMeasure.timeChange?.beatType || document.score.beatType || 4)
+      ? inputLayout(metersById.get(cursorMeasure.id)?.beats || cursorMeasure.timeChange?.beats || document.score.beats || 4,
+        metersById.get(cursorMeasure.id)?.beatType || cursorMeasure.timeChange?.beatType || document.score.beatType || 4)
       : undefined
     const cursorSlotPos = cursorMeasure && cursorLayout && cursor ? (cursor.pos ?? cursor.slot * cursorLayout.unit) : undefined
     const restStartsAtCursor = (() => {
@@ -3487,8 +3639,8 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
     const measure = document.measuresList().find(m => m.id === measureId)
     if (!measure) return
 
-    const layout = inputLayout(measure.timeChange?.beats || document.score.beats || 4,
-      measure.timeChange?.beatType || document.score.beatType || 4)
+    const layout = inputLayout(metersById.get(measure.id)?.beats || measure.timeChange?.beats || document.score.beats || 4,
+      metersById.get(measure.id)?.beatType || measure.timeChange?.beatType || document.score.beatType || 4)
     const capacity = layout.count * layout.unit
     const beats = layout.count
 
@@ -3599,7 +3751,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
     }
 
     const chordMelodyFull = chordScore && !!measureNow && !measureNow.notes.some(n => n.kind === 'rest') && usedNow >= capacity - 1e-6
-    const nextId = (chordScore ? chordMelodyFull : usedNow >= capacity - 1e-6 && (!replaceRestId || newEnd >= capacity - 1e-6)) ? firstEmptyMeasureFrom(measureId) : undefined
+    const nextId = (chordScore ? chordMelodyFull : usedNow >= capacity - 1e-6 && (!replaceRestId || newEnd >= capacity - 1e-6)) ? firstEmptyMeasureFrom(measureId, false) : undefined
     const cursorId = nextId || measureId
     const cursorSlot = nextId ? 0 : Math.min(beats - 1, Math.floor(newEnd / layout.unit))
 
@@ -3611,9 +3763,10 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
       })
       if (newId) setSelectedId(newId)
     } else {
-      setInputCursor(nextId ? { measureId: cursorId, slot: 0 } : { measureId: cursorId, slot: cursorSlot, pos: newEnd })
+      entryCursor.current = nextId ? { measureId: cursorId, slot: 0 } : { measureId: cursorId, slot: cursorSlot, pos: newEnd }
+      setInputCursor(entryCursor.current)
     }
-    const hint = keepCursor ? '· 多音：继续弹就叠在这一拍' : nextId ? '· 已换下一小节' : `· 第 ${Math.floor(newEnd / layout.unit) + 1} 拍`
+    const hint = keepCursor ? '· 多音：继续弹就叠在这一拍' : nextId ? '· 已换下一小节' : newEnd >= capacity - 1e-6 ? '· 本小节已满' : `· 第 ${Math.floor(newEnd / layout.unit) + 1} 拍`
 
     const layerTag = voiceLayer === 1 ? '' : ` → ${VOICE_LAYERS.find(l => l.voice === voiceLayer)?.label || ''}`
     setStatus(kind === 'rest' ? `已录入休止符${layerTag} ${hint}` : `已录入 ${step}${alter > 0 ? '#' : alter < 0 ? 'b' : ''}${octave}${layerTag} ${hint}`)
@@ -3670,10 +3823,13 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
         return
       }
     }
-    if (renderNotation === 'tab' && inputCursor && !selected) {
-      const melodyId = melodyMeasureForCursor()
+    if (renderNotation === 'tab' && !selected) {
+      // On a blank vocal TAB, route the first keyboard note to the same melody as subsequent notes.
+      const melodyId = inputCursor ? melodyMeasureForCursor() : document.partsList().find(part =>
+        part.visible && part.melodyKind === 'extension' && part.extensionParent === document.partsList()[0]?.id
+      )?.measures[0]?.id
       if (melodyId) {
-        inputNote(step, alter, octave, inputDuration, 'note', null, null, { measureId: melodyId, slot: inputCursor.slot })
+        inputNote(step, alter, octave, inputDuration, 'note', null, null, { measureId: melodyId, slot: inputCursor?.slot ?? 0 })
         return
       }
     }
@@ -3776,17 +3932,36 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
   }
 
   const inputDegree = (degree: number) => {
-    const { step, alter } = degreeToStep(degree, document.score.tonic)
-
-    inputVirtualNote(step, alter, keyboardOctave)
+    const { step, alter } = degreeToStep(degree, keyboardTonic)
+    const crossedC = 'CDEFGAB'.indexOf(keyboardTonic[0]) + degree - 1 >= 7
+    inputVirtualNote(step, alter, keyboardOctave + (crossedC ? 1 : 0))
   }
 
   const toggleLineConnection = () => {
+    if (effectiveSelectedIds.length > 1) {
+      if (effectiveSelectedIds.length !== 2) return setStatus('请只选连线起点和终点')
+      try {
+        run(document.toggleConnectionRange(effectiveSelectedIds[0], effectiveSelectedIds[1]))
+        clearMultiSelect()
+      } catch (error) { setStatus((error as Error).message) }
+      return
+    }
     if (!selected) return setStatus('请先选中连线的起始音符')
 
-    const list = document.noteMeasure(selected.id)?.notes || []
-    const next = list.slice(list.findIndex(note => note.id === selected.id) + 1).find(note => note.kind !== 'rest')
-    const samePitch = !!next && document.midiOf(next) === document.midiOf(selected)
+    const existing = selected.connections.find(c => c.role === 'start') ?? selected.connections[0]
+    if (existing) return run(document.toggleConnection(selected.id, existing.type))
+    const measure = document.noteMeasure(selected.id)
+    const bars = measure && document.partsList().find(p => p.measures.includes(measure))?.measures
+    if (!measure || !bars || selected.kind === 'rest') return setStatus('请选择有音高的起始音符')
+    const voice = (n: EditorNote) => n.voice === selected.voice
+    const tail = measure.notes.slice(measure.notes.findIndex(n => n.id === selected.id) + 1).filter(voice)
+    for (let i = bars.indexOf(measure) + 1; !tail.some(n => n.kind !== 'rest') && i < bars.length; i++) {
+      const notes = bars[i].notes.filter(voice)
+      if (!notes.length) break
+      tail.push(...notes)
+    }
+    if (!tail.some(n => n.kind !== 'rest')) return setStatus('同声部缺少连线终点')
+    const samePitch = tail[0].kind !== 'rest' && document.midiOf(tail[0]) === document.midiOf(selected)
     run(document.toggleConnection(selected.id, samePitch ? 'tie' : 'slur'))
   }
 
@@ -3816,11 +3991,14 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
   }
 
   const moveToNextMeasure = () => {
-    const currentMeasure = selected ? document.noteMeasure(selected.id) : null
-    const measures = document.measuresList()
-    const index = currentMeasure ? measures.findIndex(measure => measure.id === currentMeasure.id) : -1
-    const note = measures[index + 1]?.notes[0]
-    if (note) setSelectedId(note.id)
+    const id = selected ? document.noteMeasure(selected.id)?.id : inputCursor?.measureId
+    const measures = document.partsList().find(part => part.measures.some(m => m.id === id))?.measures || document.measuresList()
+    const next = measures[measures.findIndex(m => m.id === id) + 1]
+    if (!next) return
+    clearMultiSelect()
+    setSelectedId(next.notes[0]?.id ?? null)
+    setInputCursor(next.notes.length ? null : { measureId: next.id, slot: 0 })
+
   }
 
   useEffect(() => {
@@ -3844,15 +4022,36 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
         ctrl: event.ctrlKey, meta: event.metaKey, shift: event.shiftKey,
       })
       if (previewMode && !['play', 'play-from-start', 'save', 'escape'].includes(action.type)) return
+      // A fresh keyboard entry leaves the caret just after the new note.
+      // Let postfix shortcuts edit it only while that caret is still there.
+      const last = lastInsertedRef.current ? document.getNote(lastInsertedRef.current) : undefined
+      const bar = last && document.noteMeasure(last.id)
+      const trailing = inputCursor && inputCursor === entryCursor.current && last && (last.tuplet || bar?.notes.at(-1)?.id === last.id)
+        ? last : undefined
+      const targetNote = selected ?? trailing
       switch (action.type) {
         case 'degree': event.preventDefault(); inputDegree(Number(action.value)); break
-        case 'sharp': event.preventDefault(); if (adjustSelectedGrace({ alter: defaultAccidental === '#' ? 1 : -1 })) break; if (selected) run(document.changeSemitone(selected.id, defaultAccidental === '#' ? 1 : -1)); break
-        case 'flat': event.preventDefault(); if (adjustSelectedGrace({ alter: -1 })) break; if (selected) run(document.changeSemitone(selected.id, -1)); break
-        case 'octave-up': event.preventDefault(); if (adjustSelectedGrace({ octave: 1 })) break; if (selected) run(document.changeOctaveDot(selected.id, 1)); break
-        case 'octave-down': event.preventDefault(); if (adjustSelectedGrace({ octave: -1 })) break; if (selected) run(document.changeOctaveDot(selected.id, -1)); break
+        case 'sharp': event.preventDefault(); if (adjustSelectedGrace({ alter: defaultAccidental === '#' ? 1 : -1 })) break; if (targetNote) run(document.changeSemitone(targetNote.id, defaultAccidental === '#' ? 1 : -1)); break
+        case 'flat': event.preventDefault(); if (adjustSelectedGrace({ alter: -1 })) break; if (targetNote) run(document.changeSemitone(targetNote.id, -1)); break
+        case 'octave-up': event.preventDefault(); if (adjustSelectedGrace({ octave: 1 })) break; if (targetNote) run(document.changeOctaveDot(targetNote.id, 1)); break
+        case 'octave-down': event.preventDefault(); if (adjustSelectedGrace({ octave: -1 })) break; if (targetNote) run(document.changeOctaveDot(targetNote.id, -1)); break
         case 'duration': event.preventDefault(); setInputDuration(action.value as NoteType); break
         case 'rest': event.preventDefault(); applyRest(); break
-        case 'dot': event.preventDefault(); if (selected) applyDots(selected.dots >= 3 ? 0 : selected.dots + 1); break
+        case 'dot': {
+          event.preventDefault()
+          if (selected) applyDots(selected.dots >= 3 ? 0 : selected.dots + 1)
+          else if (trailing && bar && bar.notes.at(-1)?.id === trailing.id && inputCursor) {
+            run(document.setDots(trailing.id, trailing.dots >= 3 ? 0 : trailing.dots + 1))
+            const pos = bar.notes.filter(n => n.voice === trailing.voice).reduce((sum,n) => sum + heldBeatsOf(n),0)
+            const meter = metersById.get(bar.id) || document.score
+            const cut = inputLayout(meter.beats, meter.beatType)
+            const next = pos >= cut.count * cut.unit - 1e-6 ? firstEmptyMeasureFrom(bar.id, false) : undefined
+            entryCursor.current = next ? { measureId: next, slot: 0 } :
+              { measureId: bar.id, slot: Math.min(cut.count - 1, Math.floor(pos / cut.unit)), pos }
+            setInputCursor(entryCursor.current)
+          }
+          break
+        }
         case 'line': event.preventDefault(); addExtraLine(); break
         case 'accidental-toggle': event.preventDefault(); setDefaultAccidental(a => {
           const next = a === '#' ? 'b' : '#'
@@ -3888,12 +4087,33 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
   const pageCuts = () => {
 
     const breaks = new Set(document.score.style.lineOverrides.filter(line => line.pageBreak).map(line => String(line.measureNumber)))
+    // A break belongs to the whole system, even when its first bar occurs
+    // once per part. Never split between the treble and bass staves.
+    // These labels live outside the measure group. Keep their actual ink
+    // on the same page as the system, even with custom fonts and zoom.
+    const labelTops = new Map<string, number>()
+    findSvg()?.querySelectorAll<SVGGraphicsElement>('[data-system-label]').forEach(node => {
+      const id = node.getAttribute('data-system-label')!
+      labelTops.set(id, Math.min(labelTops.get(id) ?? Infinity, node.getBBox().y))
+    })
+    const systems = new Map<string, { top: number; bottom: number; labelTop: number; pageBreak: boolean }>()
+    for (const measure of layout) {
+      const key = measure.line == null ? 'y' + measure.y : 'row' + measure.line
+      const row = systems.get(key) ?? { top: measure.y, bottom: measure.y, labelTop: Infinity, pageBreak: false }
+      row.labelTop = Math.min(row.labelTop, labelTops.get(measure.id) ?? Infinity)
+      row.top = Math.min(row.top, measure.y)
+      row.bottom = Math.max(row.bottom, measure.y)
+      row.pageBreak ||= breaks.has(String(measure.number))
+      systems.set(key, row)
+    }
     const cuts: number[] = []
-    layout.forEach((measure, index) => {
-      if (index === 0 || !breaks.has(String(measure.number))) return
-      const prev = layout[index - 1]
-      if (measure.y <= prev.y + 1) return
-      cuts.push(Math.round((prev.y + measure.y) / 2))
+    const rows = [...systems.values()].sort((a, b) => a.top - b.top)
+    rows.forEach((row, i) => {
+      if (i && row.pageBreak && row.top > rows[i - 1].bottom + 1) {
+        const previous = rows[i - 1].bottom
+        const midpoint = (previous + row.top) / 2
+        cuts.push(Math.round(Math.min(midpoint, Math.max(previous + 12, row.labelTop - 8))))
+      }
     })
     return cuts
   }
@@ -4212,6 +4432,16 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
   }, [activeMarkGroup, effectiveToolTab])
 
   const currentMeasureId = () => document.noteMeasure(selected?.id || '')?.id || inputCursor?.measureId || document.measuresList()[0]?.id
+  const changeAtCaret = () => {
+    const id = currentMeasureId()
+    // When a row is full the next row is created lazily on input.
+    // Apply a confirmed meter/key change at the same position as the next note.
+    if (selected || !inputCursor?.pos || inputCursor !== entryCursor.current || !id) return id
+    const next = firstEmptyMeasureFrom(id)
+    if (next && next !== id) setInputCursor({ measureId: next, slot: 0 })
+    return next || id
+  }
+
 
   const chordTargetNote = (): EditorNote | undefined => {
     if (selected) return selected
@@ -4240,6 +4470,21 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
     return undefined
   }
 
+  const chordPopup = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = chordPopup.current
+    if (!showChordPanel || !el) return
+    const fit = () => {
+      const x = chordAnchor ? chordAnchor.x - 6 : (window.innerWidth - el.offsetWidth) / 2
+      el.style.left = Math.max(8, Math.min(x, window.innerWidth - el.offsetWidth - 8)) + 'px'
+      el.style.top = Math.max(8, Math.min(chordAnchor?.y ?? 170, window.innerHeight - el.offsetHeight - 8)) + 'px'
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(el)
+    window.addEventListener('resize', fit)
+    return () => { observer.disconnect(); window.removeEventListener('resize', fit) }
+  }, [showChordPanel, chordAnchor])
   const chordAnchorFromScore = (): { x: number; y: number } | null => {
     const root = scoreSvgRef.current?.closest<HTMLElement>('.editor-card')
     if (!root) return null
@@ -4407,6 +4652,8 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
       hideBarlines={opts.grand ? true : opts.hideBars || undefined}
       soundingMeasures={opts.grand ? new Set(staffRenderGroups.flatMap(group =>
         group.measures.filter(m => m.notes.length).map(m => m.number))) : undefined}
+      pedalStaffOffset={opts.grand && opts.primary && document.score.scoreType === 'grand' && staffRenderGroups.length === 2
+        ? GRAND_STAFF_GAP : 0}
       slursAbove={opts.grand || !!opts.mixed}
 
       onChordPick={previewMode ? undefined : pickChordAt}
@@ -4607,7 +4854,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
             <div className="score-global">
         <label>曲谱标题 <input value={document.score.title} onChange={e => run(document.setScoreInfo({ title: e.target.value }))} placeholder="曲谱名称" /></label>
         <label>副标题 <input value={document.score.subtitle} onChange={e => run(document.setScoreInfo({ subtitle: e.target.value }))} placeholder="可选" /></label>
-        <label>作者 <input value={document.score.author} onChange={e => run(document.setScoreInfo({ author: e.target.value }))} placeholder="可选" /></label>
+        <label>作者 <input value={document.score.author} onChange={e => run(document.setScoreInfo({ author: e.target.value }))} placeholder="多行署名用 / 分隔" /></label>
         <label><input type="checkbox" checked={document.score.authorAlign === 'right'} onChange={e => run(document.setScoreInfo({ authorAlign: e.target.checked ? 'right' : 'left' }))} /> 作者右对齐</label>
         {tools.pitched && <label>调号
           <select value={document.score.fifths} onChange={e => run(document.setKey(Number(e.target.value)))}>
@@ -4629,7 +4876,17 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
         </label>
 </div>
 <details className="sf-section"><summary>谱头显示</summary><div className="sf-section-body">        <div className="advanced-row">
-          {!tools.staff && <label><input type="checkbox" checked={document.score.headerDisplay.showKey} onChange={e => run(document.setHeaderDisplay({ showKey: e.target.checked }))} /> 显示调号</label>}
+          {renderNotation === 'jianpu' && !chordScore && !mixedMode && <>
+            <label>速度表情 <input maxLength={16} placeholder="优美 亲切地" value={document.score.headerDisplay.expression || ''}
+              onChange={e => run(document.setHeaderDisplay({ expression: e.target.value }))} /></label>
+            <label><input type="checkbox" checked={!!document.score.headerDisplay.showMeterChanges}
+              onChange={e => run(document.setHeaderDisplay({ showMeterChanges: e.target.checked }))} /> 谱头列出变拍</label>
+          </>}
+          {!chordScore && !percussionKind && renderNotation !== 'tab' && <label>
+            <input type="checkbox" checked={!!document.partsList()[0]?.measures[0]?.pickup}
+              onChange={e => run(document.setPickup(e.target.checked))} /> 首小节弱起
+          </label>}
+          {!tools.staff && !unpitched && <label><input type="checkbox" checked={document.score.headerDisplay.showKey} onChange={e => run(document.setHeaderDisplay({ showKey: e.target.checked }))} /> 显示调号</label>}
           {!tools.staff && <label><input type="checkbox" checked={document.score.headerDisplay.showTime} onChange={e => run(document.setHeaderDisplay({ showTime: e.target.checked }))} /> 显示拍号</label>}
           <label><input type="checkbox" checked={document.score.headerDisplay.showTempo} onChange={e => run(document.setHeaderDisplay({ showTempo: e.target.checked }))} /> 显示速度</label>
         </div>
@@ -4699,6 +4956,27 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
           {activePartId && activePartId !== 'all' && document.getPart(activePartId) && (
             <div className="part-props">
               <label>名称 <input value={document.getPart(activePartId)?.name || ''} onChange={e => run(document.setPartName(activePartId, e.target.value))} /></label>
+              {document.getPart(activePartId)?.notation === 'jianpu' && document.partsList().length > 1 &&
+                <label>隐藏小节 <input key={activePartId + ':' + document.getPart(activePartId)?.localHiddenMeasures?.join(',')}
+                  type="text" placeholder="如 1-4,9" title="全部声部视图中隐藏指定小节，整行隐藏时收起该声部"
+                  defaultValue={document.getPart(activePartId)?.localHiddenMeasures?.join(',') || ''}
+                  onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+                  onBlur={e => {
+                    const el = e.currentTarget
+                    const part = document.getPart(activePartId)!
+                    const numbers = new Set<number>()
+                    for (const token of el.value.trim().split(/[,，、\s]+/).filter(Boolean)) {
+                      const range = token.match(/^(\d+)(?:-(\d+))?$/)
+                      const from = Number(range?.[1]), to = Number(range?.[2] ?? from)
+                      if (!range || from < 1 || to < from || to > part.measures.length) {
+                        el.value = part.localHiddenMeasures?.join(',') || ''
+                        return setStatus('请填写有效小节号，例如 1-4,6')
+                      }
+                      for (let i = from; i <= to; i++) numbers.add(i)
+                    }
+                    if ([...numbers].join(',') !== (part.localHiddenMeasures || []).join(','))
+                      run(document.setPartLocalHidden(activePartId, [...numbers]))
+                  }} /></label>}
               <label>乐器 <input value={document.getPart(activePartId)?.instrument || ''} placeholder="如 Piano" onChange={e => run(document.setPartInstrument(activePartId, e.target.value))} /></label>
               <label>音量 <input type="number" min={0} max={100} value={document.getPart(activePartId)?.volume ?? 80} onChange={e => run(document.setPartVolume(activePartId, Number(e.target.value)))} /></label>
               {document.getPart(activePartId)?.notation === 'staff' && document.partsList().filter(p => p.notation === 'staff').length > 1 && <>
@@ -5292,7 +5570,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
             ]),
             [TOOL_ICON_GLYPHS.tuplet, '多连音', '多连音', (e) => openPopup('tuplet', e?.currentTarget)],
             [TOOL_ICON_GLYPHS.tie, '连线', '连音线', () => toggleLineConnection(), !!selected?.connections.some(c => c.type === 'tie' || c.type === 'slur')],
-            ...(renderNotation === 'jianpu' ? [
+            ...(renderNotation === 'jianpu' || (renderNotation === 'staff' && !percussionKind) ? [
               ['叠', '叠音', '叠音：在当前音上方/下方叠写第二个音', (e: ReactMouseEvent<HTMLButtonElement>) => openPopup('stack', e?.currentTarget), !!selected?.chord.length] as [string, string, string, ToolClick, boolean],
             ] : []),
 
@@ -5306,6 +5584,8 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
             ] : []),
             [TOOL_ICON_GLYPHS.motif, '音型重复', '音型重复', () => applyMotifRepetition()],
 
+            ...(isTabSong && !document.score.guitar.showFretNumbers && selected?.string ?
+              [[TOOL_ICON_GLYPHS.showFret, '单音品位', '单音品位', () => run(document.setFretVisible(selected.id, !selected.fretVisible)), !!selected.fretVisible] as [string, string, string, () => void, boolean]] : []),
             ...(isTabSong ? [[TOOL_ICON_GLYPHS.showFret, '显示品位', '显示品位（关=×）', () => run(document.setGuitar({ showFretNumbers: !document.score.guitar.showFretNumbers })), document.score.guitar.showFretNumbers] as [string, string, string, () => void, boolean]] : []),
           ])}
           {renderNotation === 'staff' && sSep('basic')}
@@ -5437,6 +5717,9 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
           ])}
 
           {toolTab === 'text' && renderNotation === 'jianpu' && !chordScore && <div className="studio-lyric-inputs">
+            {!unpitched && <LyricField placeholder="演唱提示" title="每段歌词前的演唱提示，如女领、合"
+              value={selected?.lyricCue || ''} disabled={!selected}
+              onChangeDone={text => { if (selected) run(document.setLyricCue(selected.id, text)) }} />}
             {Array.from({ length: Math.max(1, selected?.lyricLines.length || 0) }, (_, li) => (
               <LyricField key={li} placeholder={li === 0 ? '歌词 1' : `歌词 ${li + 1}`}
                 value={selected?.lyricLines[li] || ''} disabled={!selected}
@@ -5504,6 +5787,15 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                     return
                   }
 
+                  if (ARTICULATION_IDS.has(item.id) && note.string != null && note.fret != null) {
+                    const part = document.partsList().find(p => p.measures.some(m => m.notes.includes(note)))
+                    const voice = part?.measures.flatMap(m => m.notes.filter(n => n.voice === note.voice)) ?? []
+                    const next = voice[voice.indexOf(note) + 1]
+                    if (next?.kind === 'note' && next.string === note.string && next.fret === note.fret) {
+                      setStatus('相邻两音同弦同品，无法显示连奏。请选择同弦不同品的音符。')
+                      return
+                    }
+                  }
                   const articulationVictim = ARTICULATION_IDS.has(item.id)
                     ? note.ornaments.find(id => ARTICULATION_IDS.has(id) && id !== item.id)
                     : undefined
@@ -5544,7 +5836,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
         fullWidth={studio && inputMode === 'piano'}
         mode={inputMode === 'keyboard' ? 'keyboard' : 'piano'}
         octave={keyboardOctave}
-        tonic={document.score.tonic}
+        tonic={keyboardTonic}
         labelMode={renderNotation === 'staff' ? 'name' : 'degree'}
         onOctaveChange={setKeyboardOctave}
         onNote={inputVirtualNote}
@@ -5562,13 +5854,11 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
         const chordNote = chordTargetNote()
 
-        const maxLeft = Math.max(8, window.innerWidth - 448)
-        const anchorX = chordAnchor ? Math.min(Math.max(chordAnchor.x - 6, 8), maxLeft) : window.innerWidth / 2
         return (
-          <div className="chord-anchor" style={{ left: anchorX, top: Math.max(8, Math.min(chordAnchor?.y ?? 170, window.innerHeight - 310)) }}>
+          <div className="chord-anchor" ref={chordPopup}>
             <ChordPanel acceptsShortcut={acceptsShortcut}
               chord={chordNote?.chordMark || null}
-              tonic={document.score.tonic}
+              tonic={tonicByMeasureId.get(chordNote ? document.noteMeasure(chordNote.id)?.id ?? '' : '') ?? keyboardTonic}
               display={document.score.chordDisplay}
               onChange={patch => {
                 const id = chordNote?.id || ensureChordTargetId()
@@ -5898,6 +6188,8 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
               </symbol>
             ))}
           </defs>
+          {systemBands.map(({y,height,fill}) => <rect className="score-system-band" key={y}
+            x={16} y={y} width={1108} height={height} fill={fill} pointerEvents="none" />)}
           {Array.from({ length: pageCount - 1 }, (_, page) => (
             <line key={`page-break-${page}`} className="page-break" x1={0} x2={1140} y1={(page + 1) * pageHeight - 24} y2={(page + 1) * pageHeight - 24} />
           ))}
@@ -5949,7 +6241,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
               const beats = document.measuresList()[0]?.timeChange?.beats || document.score.beats
               const beatType = document.measuresList()[0]?.timeChange?.beatType || document.score.beatType
               return <g className="studio-score-head chord-head">
-                {display.showKey && <text x={headLeft} y={STUDIO_HEAD_TONIC_Y} className="studio-head-tonic">{tonic}调</text>}
+                {display.showKey && !unpitched && <text x={headLeft} y={STUDIO_HEAD_TONIC_Y} className="studio-head-tonic">{tonic}调</text>}
                 {display.showTime && <text x={headLeft + 50} y={STUDIO_HEAD_TONIC_Y} className="studio-head-meter-inline">{beats}/{beatType}</text>}
                 {display.showTempo && <text x={headLeft} y={STUDIO_HEAD_TEMPO_Y} className="studio-head-tempo">{tempoSymbolOf(beatType).glyph} = {tempoDisplayBpm(headBpm, beatType)}</text>}
               </g>
@@ -5977,20 +6269,27 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
             const beatType = document.measuresList()[0]?.timeChange?.beatType || document.score.beatType
 
             const meterWidth = 14
-            const meterLeft = headLeft + (display.showKey ? 53.4 : 0)
+            const meterLeft = headLeft + (display.showKey && !unpitched ? 53.4 : 0)
             const meterCx = meterLeft + meterWidth / 2
             return <g className={`studio-score-head${renderNotation === 'tab' ? ' tab-score-head' : ''}`}>
-              {display.showKey && <text x={headLeft} y={STUDIO_HEAD_TONIC_Y} className="studio-head-tonic">
+              {display.showKey && !unpitched && <text x={headLeft} y={STUDIO_HEAD_TONIC_Y} className="studio-head-tonic">
                 <tspan>1</tspan><tspan dx={2.8}>=</tspan><tspan dx={2.8}>{tonic}</tspan>
               </text>}
-              {display.showTime && !mixedMode && <>
+              {display.showTime && !mixedMode && Array.from(new Map([
+                { beats, beatType },
+                ...(display.showMeterChanges ? document.measuresList().flatMap(m => m.timeChange ? [m.timeChange] : []) : []),
+              ].map(m => [m.beats + '/' + m.beatType, m])).values()).map((meter, i) =>
+                <g key={i} transform={`translate(${i * 26} 0)`}>
                 <text x={0} y={0} textAnchor="middle" className="studio-head-meter"
-                  transform={`translate(${meterCx} ${STUDIO_HEAD_METER_TOP}) scale(1 0.72)`}>{beats}</text>
+                  transform={`translate(${meterCx} ${STUDIO_HEAD_METER_TOP}) scale(1 0.72)`}>{meter.beats}</text>
                 <line className="studio-head-meter-line" x1={meterLeft} y1={STUDIO_HEAD_METER_LINE_Y} x2={meterLeft + meterWidth} y2={STUDIO_HEAD_METER_LINE_Y} />
                 <text x={0} y={0} textAnchor="middle" className="studio-head-meter"
-                  transform={`translate(${meterCx} ${STUDIO_HEAD_METER_BOTTOM}) scale(1 0.72)`}>{beatType}</text>
-              </>}
-              {display.showTempo && <text x={headLeft} y={STUDIO_HEAD_TEMPO_Y} className="studio-head-tempo">{tempoSymbolOf(beatType).glyph} = {tempoDisplayBpm(headBpm, beatType)}</text>}
+                  transform={`translate(${meterCx} ${STUDIO_HEAD_METER_BOTTOM}) scale(1 0.72)`}>{meter.beatType}</text>
+              </g>)}
+              {(display.showTempo || display.expression) && <text x={headLeft} y={STUDIO_HEAD_TEMPO_Y} className="studio-head-tempo">
+                {display.showTempo && <tspan>{tempoSymbolOf(beatType).glyph} = {tempoDisplayBpm(headBpm, beatType)}</tspan>}
+                {display.expression && <tspan dx={display.showTempo ? 12 : 0}>{display.expression}</tspan>}
+              </text>}
             </g>
           })()}
 
@@ -6143,10 +6442,10 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                     const x = colLeft + 17
                     const longMeter = String(firstMeter.beats).length > 1 || String(firstMeter.beatType).length > 1
                     return <g key={`mixed-jp-meter-${entry.row.key}`} className="staff-timesig">
-                      <text className="staff-timesig-glyph" x={x} y={first.y - 14} textAnchor="middle"
-                        style={longMeter ? { fontSize: 28 } : undefined}>{timeSigText(firstMeter.beats)}</text>
-                      <text className="staff-timesig-glyph" x={x} y={first.y + 4} textAnchor="middle"
-                        style={longMeter ? { fontSize: 28 } : undefined}>{timeSigText(firstMeter.beatType)}</text>
+                      <text className="staff-timesig-glyph" x={x} y={first.y - 16} textAnchor="middle"
+                        style={{ fontSize: longMeter ? 26 : 32 }}>{timeSigText(firstMeter.beats)}</text>
+                      <text className="staff-timesig-glyph" x={x} y={first.y + 6} textAnchor="middle"
+                        style={{ fontSize: longMeter ? 26 : 32 }}>{timeSigText(firstMeter.beatType)}</text>
                     </g>
                   })}
                 </g>
@@ -6188,7 +6487,8 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                   ))}
                   {systemIndex > 0 && (
                     <text className="staff-measure-number" x={columns[0].top.x + 2} y={topLine - 21} textAnchor="middle">
-                      {columns[0].top.number}
+                      {staffRenderGroups[0]?.part.measures[0]?.pickup && staffRenderGroups[0].part.measures[0].number === '1' &&
+                        /^\d+$/.test(columns[0].top.number) ? Number(columns[0].top.number) - 1 : columns[0].top.number}
                     </text>
                   )}
                   {boundaries.map((x, k) => {
@@ -6294,72 +6594,74 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
           ))}
 
           {studio && (renderNotation === 'jianpu' || mixedMode) && !chordScore && (() => {
-            const positions = new Map<string, { x: number; y: number }>()
+            const positions = new Map<string, { x: number; y: number; left: number; right: number }>()
             const noteTonics = new Map<string, string>()
             const order: string[] = []
             jianpuLayout.forEach(m => {
               const offsets = offsetsOfPlaced(m)
               const tonic = tonicByMeasureId.get(m.id)
               m.notes.forEach((n, i) => {
-                positions.set(n.id, { x: m.x + offsets[i], y: m.y })
+                positions.set(n.id, { x: m.x + offsets[i], y: m.y, left: m.x + (document.score.style.measureNumberFrequency ? 6 : -7), right: m.x + m.width - 12 })
                 noteTonics.set(n.id, tonic || document.score.tonic)
                 order.push(n.id)
               })
             })
             const arcs: { key: string; d: string }[] = []
             const ties: { key: string; d: string }[] = []
-            const open = new Map<number, string>()
-
-            const pairedSlurStarts = new Set<string>()
-            order.forEach((id, noteIndex) => {
-              const note = document.getNote(id)
-              const p = positions.get(id)
-              if (!note || !p) return
-              if (note.connections.some(conn => conn.type === 'tie' && conn.role === 'start')) {
-                const nextId = order[noteIndex + 1]
-                const q = nextId ? positions.get(nextId) : null
-                if (q && q.y === p.y) {
-
-                  const nextNote = nextId ? document.getNote(nextId) : null
-                  const hi = Math.max(0, document.toJianpu(note, noteTonics.get(id)).octaveDot, nextNote ? document.toJianpu(nextNote, noteTonics.get(nextId || '')).octaveDot : 0)
-                  const d = connectionArcPath(p.x, q.x, connectionInkTop(p.y, hi) - 4.2)
-                  if (d) ties.push({ key: `${id}-${nextId}`, d })
+            const voices = new Map<string, string>()
+            for (const part of document.partsList()) {
+              for (const m of part.measures) for (const n of m.notes) voices.set(n.id, part.id + ':' + n.voice)
+            }
+            const open = new Map<string, string>()
+            const connect = (start: string, end: string, tie: boolean) => {
+              const a = positions.get(start), b = positions.get(end)
+              if (!a || !b) return
+              const ink = (id: string, y: number) => connectionInkTop(y, Math.max(0,
+                document.toJianpu(document.getNote(id)!, noteTonics.get(id)).octaveDot)) - 4.2
+              const lift = !tie && Math.abs(b.x-a.x) > 115 ? 9 : 0
+              const add = (x: number, right: number, y: number) => {
+                const d = connectionArcPath(x, right, y - lift)
+                const list = tie ? ties : arcs
+                if (d) list.push({ key: start + '-' + end + '-' + list.length, d })
+              }
+              if (a.y === b.y) add(a.x, b.x, Math.min(ink(start, a.y), ink(end, b.y)))
+              else {
+                // A continuation has one curved endpoint and an open horizontal edge.
+                const list = tie ? ties : arcs
+                for (const [point, id, dir] of [[a, start, 1], [b, end, -1]] as const) {
+                  const x = point.x + dir
+                  const y = ink(id, point.y)
+                  const edge = dir > 0 ? point.right : point.left
+                  const dx = dir * Math.min(18, Math.abs(edge - x) * 0.8)
+                  const d = `M ${x} ${y} Q ${x + dx * .35} ${y - 10} ${x + dx} ${y - 10} H ${edge}`
+                  list.push({ key: start + '-' + end + '-' + list.length, d })
                 }
               }
-              for (const c of note.connections.filter(conn => conn.type === 'slur')) {
-                if (c.role === 'start') {
-                  open.set(c.number, id)
-                } else if (c.role === 'stop' || (c.role as string) === 'end') {
-                  const startId = open.get(c.number)
-                  open.delete(c.number)
-                  if (!startId) continue
-                  pairedSlurStarts.add(startId)
-                  const s = startId ? positions.get(startId) : null
-                  if (!s || s.y !== p.y) continue
-                  const startNote = startId ? document.getNote(startId) : null
-                  const sDots = startNote ? Math.trunc(document.toJianpu(startNote, noteTonics.get(startId || '')).octaveDot) : 0
-                  const pDots = Math.trunc(document.toJianpu(note, noteTonics.get(id)).octaveDot)
-                  const d = connectionArcPath(s.x, p.x,
-                    Math.min(connectionInkTop(s.y, sDots), connectionInkTop(p.y, pDots)) - 4.2)
-                  if (!d) continue
-                  arcs.push({ key: `${startId}-${id}-${c.number}`, d })
+            }
+            const paired = new Set<string>()
+            for (const id of order) {
+              const note = document.getNote(id)
+              if (!note) continue
+              for (const c of [...note.connections].sort((a,b) => Number(a.role === 'start') - Number(b.role === 'start'))) {
+                const key = voices.get(id) + ':' + c.type + ':' + c.number
+                if (c.role === 'start') open.set(key, id)
+                else if (c.role === 'stop') {
+                  const start = open.get(key)
+                  if (start) {
+                    connect(start, id, c.type === 'tie')
+                    paired.add(start + ':' + c.type)
+                  }
+                  open.delete(key)
                 }
               }
-            })
-
-            order.forEach((id, noteIndex) => {
-              if (pairedSlurStarts.has(id)) return
-              const note = document.getNote(id)
-              const p = positions.get(id)
-              if (!note || !p) return
-              if (!note.connections.some(conn => conn.type === 'slur' && conn.role === 'start')) return
-              const nextId = order[noteIndex + 1]
-              const q = nextId ? positions.get(nextId) : null
-              if (!q || q.y !== p.y) return
-              const nextNote = nextId ? document.getNote(nextId) : null
-              const hi = Math.max(0, Math.trunc(document.toJianpu(note, noteTonics.get(id)).octaveDot), nextNote ? Math.trunc(document.toJianpu(nextNote, noteTonics.get(nextId || '')).octaveDot) : 0)
-              const d = connectionArcPath(p.x, q.x, connectionInkTop(p.y, hi) - 4.2)
-              if (d) arcs.push({ key: `${id}-${nextId}-auto`, d })
+            }
+            // Some old projects stored only a start. Never infer the end in another part.
+            order.forEach((id, i) => {
+              const next = order[i + 1]
+              if (!next || voices.get(id) !== voices.get(next)) return
+              for (const c of document.getNote(id)?.connections || []) {
+                if (c.role === 'start' && !paired.has(id + ':' + c.type)) connect(id, next, c.type === 'tie')
+              }
             })
             return (arcs.length || ties.length) ? <g className="studio-slur-layer">
               {ties.map(tie => <path key={tie.key} className="note-tie" d={tie.d} />)}
@@ -6405,7 +6707,11 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
               const left = span > 1 ? first.x : first.x - STUDIO_CHAR_W / 2
               const sx = span / TUPLET_BRACKET_W
               const sy = TUPLET_VERTICAL_SCALE
-              const nodeY = first.y - (TUPLET_TONE_BASELINE_DY - TUPLET_BRACKET_NODE_DY) * sy
+              const dots = Math.max(0, ...group.ids.map(id => {
+                const note = document.getNote(id)
+                return note ? document.toJianpu(note, tonicByMeasureId.get(document.noteMeasure(id)?.id || '')).octaveDot : 0
+              }))
+              const nodeY = first.y - (TUPLET_TONE_BASELINE_DY - TUPLET_BRACKET_NODE_DY) * sy - dots * 5.3 - 4
               return <g key={group.ids.join('-')}>
                 <g transform={`translate(${left} ${nodeY}) scale(${sx} ${sy})`}>
                   <path className="tuplet-bracket" d={TUPLET_BRACKET_LEFT} vectorEffect="non-scaling-stroke" />
@@ -6429,14 +6735,23 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
             </g>
           })}
           {(renderNotation === 'jianpu' || mixedMode) && !chordScore && jianpuLayout.map((measure, measureIndex) => {
-            const endingY = measure.y + Math.min(-32, (measure.annTop ?? -20) - 10)
-            const previousMeter = jianpuLayout[measureIndex - 1]?.timeChange || document.score
+            const endingSize = document.score.style.endingFont?.size ?? 13
+            const endingY = measure.y + Math.min(-36, (measure.annTop ?? -20) - 14) - endingSize
             const frequency = document.score.style.measureNumberFrequency
+            const boxedNumber = document.score.style.measureNumberForm === 'boxed'
+            const numberWidth = Math.max(20, String(measure.number).length * 8 + 6)
+            const numberX = Math.max(3, measure.x - numberWidth / 2 - 7)
             const numberText = document.score.style.measureNumberForm === 'bracket' ? `〔${measure.number}〕` : measure.number
 
             const isLineStart = measureIndex > 0 && measure.y > jianpuLayout[measureIndex - 1].y
-            const isStackTop = !stackTopPartId || measure.id.startsWith(`${stackTopPartId}-m`)
+            const systemYs = measure.line === undefined ? undefined : stackLines.get(measure.line)
+            const bracketStart = !!systemYs && !mixedMode && (measureIndex === 0 || isLineStart)
+            const meterX = measure.x + (bracketStart ? 11 : -1) +
+              (['repeat-left', 'repeat-both'].includes(measure.barline?.style ?? '') ? (bracketStart ? 16 : 10) : 0)
+            const isStackTop = !systemYs || measure.y === Math.min(...systemYs)
             const isFreeOrSplit = !!(measure.free || measure.splitChild)
+            if (!mixedMode && stackedRenderParts.length > 1 && stackedRenderParts.some(part =>
+              part.localHiddenMeasures?.includes(Number(measure.number)) && part.measures.some(m => m.id === measure.id))) return null
             const showNumber = mixedMode || isFreeOrSplit ? false : !isStackTop ? false : frequency === 1 ? isLineStart
               : frequency === 2 || (frequency > 2 && (stackedRenderParts.length >= 2 ? Number(measure.number) : measureIndex + 1) % frequency === 0)
             const noteFontSize = measure.free ? (measure.freeFontSize || STUDIO_NOTE_FONT_SIZE) : STUDIO_NOTE_FONT_SIZE
@@ -6444,10 +6759,13 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
             return (
             <g key={measure.id} data-measure-id={measure.id}>
             <MeasureEnding measures={jianpuLayout} index={measureIndex} y={endingY} dx={-12} continuationOnly />
-              {percussionKind === 'luogu-ensemble' && (measureIndex === 0 || isLineStart) &&
-                <text className="staff-part-name" x={measure.x - 24} y={measure.y} textAnchor="end">
-                  {stackedRenderParts.find(part => part.measures.some(m => m.id === measure.id))?.name}
-                </text>}
+              {!mixedMode && stackedRenderParts.length >= 2 && (measureIndex === 0 || isLineStart) && (() => {
+                const part = stackedRenderParts.find(p => p.measures.some(m => m.id === measure.id))
+                if (!part?.showName || !part.name) return null
+                const width = Math.max(15, measure.x - 27)
+                return <text className="staff-part-name" x={measure.x - 24} y={measure.y} textAnchor="end"
+                  textLength={part.name.length * 18 > width ? width : undefined} lengthAdjust="spacingAndGlyphs">{part.name}</text>
+              })()}
 
               {studio && !previewMode && toolTab === 'measure' && measureTargetId === measure.id && (
                 <rect className="measure-select-bg" x={measure.x - 12} y={measure.y - 26}
@@ -6505,8 +6823,8 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                 </>
               })()}
               {showNumber && <>
-                {document.score.style.measureNumberForm === 'boxed' && <rect x={measure.x - 5} y={measure.y - 31} width={24} height={18} fill="none" stroke="#64748b" />}
-                <text className="measure-number" x={measure.x} y={measure.y - 18}>{numberText}</text>
+                {boxedNumber && <rect x={numberX} y={measure.y - 39} width={numberWidth} height={18} fill="none" stroke="#64748b" />}
+                <text className="measure-number" x={numberX + numberWidth / 2} textAnchor="middle" y={measure.y - 26}>{numberText}</text>
               </>}
 
               {measure.ending !== null && (() => {
@@ -6514,7 +6832,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
                 const sameRow = jianpuLayout.slice(measureIndex, measureIndex + ending.length).filter(item => item.y === measure.y)
                 const lastSpan = sameRow[sameRow.length - 1] || jianpuLayout[measureIndex]
-                const leftX = measure.x - 10
+                const leftX = measure.x - 12
                 const rightX = lastSpan ? lastSpan.x + lastSpan.width - 12 : measure.x + measure.width - 12
 
                 const coveredByOuter = ending.stop && jianpuLayout.slice(0, measureIndex).some((item, index) => {
@@ -6524,28 +6842,28 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                   const outerRight = last ? last.x + last.width - 12 : item.x + item.width - 12
                   return outerRight >= rightX - 1 && item.x - 10 <= leftX
                 })
-                return <g className="measure-ending">
+                return <g className="measure-ending" data-system-label={measure.id}>
                   {!coveredByOuter && <line className="measure-ending-line"
                     x1={leftX} x2={rightX}
                     y1={endingY} y2={endingY} />}
 
                   {!coveredByOuter && <line className="measure-ending-line"
                     x1={leftX} x2={leftX}
-                    y1={endingY} y2={endingY + 6} />}
+                    y1={endingY} y2={endingY + endingSize + 3} />}
                   {!coveredByOuter && ending.closed && measureIndex + sameRow.length >= Math.min(jianpuLayout.length, measureIndex + ending.length) && <line className="measure-ending-line"
                     x1={rightX} x2={rightX}
-                    y1={endingY} y2={endingY + 6} />}
-                  <text x={leftX} y={endingY - 3}
+                    y1={endingY} y2={endingY + endingSize + 3} />}
+                  <text x={leftX + 4} y={endingY + endingSize}
                     style={{
                       fontFamily: document.score.style.endingFont?.family || 'Arial',
-                      fontSize: document.score.style.endingFont?.size ?? 10,
+                      fontSize: endingSize,
                       fontWeight: document.score.style.endingFont?.weight || 'normal',
                       fill: document.score.style.endingFont?.color || '#3d3d3d',
                       fontStyle: document.score.style.endingFont ? 'normal' : 'italic',
                     }}>{ending.label}</text>
                   {!previewMode && <rect className="measure-ending-hit"
-                    x={leftX - 4} y={endingY - 12}
-                    width={Math.max(26, rightX - leftX + 8)} height={20}
+                    x={leftX - 4} y={endingY - 3}
+                    width={Math.max(26, rightX - leftX + 8)} height={endingSize + 7}
                     fill="transparent"
                     onPointerDown={event => { event.stopPropagation() }}
                     onClick={event => { event.stopPropagation(); openEndingPopup(measure.id) }} />}
@@ -6614,10 +6932,11 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
               {!!measure.repeatCount && <text className="measure-repeat-count"
                 x={measure.x + measure.width - 30} y={measure.y - 36}>×{measure.repeatCount}</text>}
-              {measure.timeChange && (measure.timeChange.beats !== previousMeter.beats || measure.timeChange.beatType !== previousMeter.beatType) && <text className="measure-meter-mark" x={measure.x - 22} y={measure.y - 4}>
-                <tspan x={measure.x - 22} dy="0">{measure.timeChange.beats}</tspan>
-                <tspan x={measure.x - 22} dy="14">{measure.timeChange.beatType}</tspan>
-              </text>}
+              {measure.timeChange && meterChanges.has(measure.id) && <g className="measure-meter-mark">
+                <text x={meterX} y={measure.y - 10}>{measure.timeChange.beats}</text>
+                <line x1={meterX - 6} x2={meterX + 6} y1={measure.y - 7} y2={measure.y - 7} stroke="currentColor" strokeWidth={1.3} />
+                <text x={meterX} y={measure.y + 6}>{measure.timeChange.beatType}</text>
+              </g>}
               {(() => {
                 const offsets = studio ? offsetsOfPlaced(measure) : measure.notes.map((_, i) => i * 64)
 
@@ -6626,7 +6945,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                   noteBeatStarts.push(acc)
                   acc += heldBeatsOf(measure.notes[ni])
                 }
-                const groups = studio ? underlineGroups(measure.notes, offsets, measure.x) : []
+                const groups = studio ? underlineGroups(measure, offsets, measure.x) : []
 
                 const slashCount = measure.barline?.style === 'slash' ? 1 : measure.barline?.style === 'slash-double' ? 2 : 0
 
@@ -6701,6 +7020,18 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                 const x = measure.x + offsets[noteIndex]
                 const y = measure.y
 
+                // Share baselines between the digits, octave dots and their markings.
+                let toneBaseline = y
+                let upperDots = Math.max(0, jianpu.octaveDot)
+                const toneLayout = note.chord.map(tone => {
+                  const view = document.toJianpuOfTone(tone, displayTonic(tonic))
+                  const lowDots = Math.max(0, -view.octaveDot)
+                  toneBaseline -= 16.48 + (lowDots ? 4 + (lowDots - 1) * 5.3 : 0) + upperDots * 5.3
+                  upperDots = Math.max(0, view.octaveDot)
+                  return { tone, view, toneY: studio ? toneBaseline : y + 8 }
+                })
+                const stackHeight = studio && toneLayout.length ? y - toneBaseline + upperDots * 5.3 : 0
+
                 const graceSelected = graceCursor?.noteId === note.id
                   && note.grace.some(g => g.id === graceCursor.graceId && !g.pending)
                 const underline = note.type === 'eighth' ? 1 : note.type === '16th' ? 2 : note.type === '32nd' ? 3 : note.type === '64th' ? 4 : 0
@@ -6732,7 +7063,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
                       const chordBoxH = chordBoxHeightOf(chordFontSize)
                       const chordBoxLift = measure.chordLift || 0
-                      const chordBoxTop = y - 31 - chordBoxH - chordBoxLift
+                      const chordBoxTop = y - 31 - chordBoxH - chordBoxLift - stackHeight
                       const chordBaseline = Math.round(chordBoxTop + chordBoxH / 2 + chordFontSize * 0.36)
 
                       const chordSlot = Math.floor(measure.notes.slice(0, noteIndex)
@@ -6761,7 +7092,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
                       const levelBySlot = new Map<OrnamentSlot, number>()
 
-                      const topDotLift = !padSymbol && jianpu.octaveDot > 0 ? 5 + 5.3 * (jianpu.octaveDot - 1) : 0
+                      const topDotLift = stackHeight || (!padSymbol && jianpu.octaveDot > 0 ? 5 + 5.3 * (jianpu.octaveDot - 1) : 0)
                       const topClearance = (note.grace.length ? 18 : 0) + (note.tuplet ? 14 : 0) + (note.chordSymbol ? 26 + chordBoxExtra + (measure.chordLift || 0) : 0) + topDotLift
                       return note.ornaments.map((ornament, ornamentIndex) => {
                         const glyph = ORNAMENT_GLYPHS[ornament]
@@ -6784,10 +7115,12 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
                         const isParen = ornament === 'lparen' || ornament === 'rparen'
 
+                        const rollHeight = ornament === 'arpeggio' && stackHeight ? stackHeight + 16 : 0
+                        const rollOffset = rollHeight && (accidentalGlyph || toneLayout.some(t => t.view.accidental)) ? 12 : 0
                         const ox = isParen
                           ? (ornament === 'lparen' ? x - 10 - sideStep : x + 10 + sideStep)
                           : endAnchor ? x - 10.4 - sideStep
-                          : slot === 'left' || slot === 'bottomLeft' ? x - 11 - sideStep
+                          : slot === 'left' || slot === 'bottomLeft' ? x - 11 - sideStep - rollOffset
                           : slot === 'leftFar' ? x - (ornament === 'gz21' ? 11.5 : 15) - sideStep
                           : slot === 'topLeft' ? x - 12
                           : slot === 'right' || slot === 'bottomRight' ? x + (ornament === 'gz17' ? 14 : 10) + sideStep
@@ -6825,7 +7158,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                         const span = end && (SLIDE_MARKS.has(ornament) || HAIRPIN_MARKS.has(ornament))
                           ? { ...end, slide: SLIDE_MARKS.has(ornament) } : null
                         const isWideText = !!markText && ORNAMENT_START_ANCHOR.has(ornament)
-                        return <g key={`orn-${ornamentIndex}`} className={`note-ornament-wrap ${ornamentSelected ? 'selected' : ''}`} onClick={event => {
+                        return <g key={`orn-${ornamentIndex}`} data-ornament={ornament} className={`note-ornament-wrap ${ornamentSelected ? 'selected' : ''}`} onClick={event => {
                           event.stopPropagation()
                           if (previewMode) return
                           setSelectedId(null)
@@ -6833,9 +7166,13 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                           setOrnamentMenu({ noteId: note.id, index: ornamentIndex, x: event.clientX, y: event.clientY })
                         }}>
                           {ornamentSelected && <rect className="note-ornament-select" ref={fitOrnamentSelectBox} x={ox - 5} y={oy - 11} width={10} height={22} rx={2} />}
-                          {!span && !ghost && <rect x={hitX} y={oy - 12} width={hitW} height={24} fill="transparent" />}
-                          {MARK_BY_ID[ornament]?.art
-                            ? <path className="note-ornament" d={MARK_BY_ID[ornament].art?.path}
+                          {!span && !ghost && <rect x={rollHeight ? ox - 5 : hitX} y={oy - (rollHeight ? rollHeight - 8 : 12)} width={rollHeight ? 10 : hitW} height={rollHeight || 24} fill="transparent" />}
+                          {rollHeight ? <path className="note-ornament" data-mark="arpeggio"
+                            d={`M${ox} ${oy + 8} ` + Array.from({ length: Math.round(rollHeight / 5) }, (_, i) =>
+                              `q${(i % 2 ? 4 : -4) * scale} -2.5 0 -5`).join(' ')}
+                            style={{ fill: 'none', stroke: style.color || '#1d1d1d', strokeWidth: 1.5 * scale }} />
+                            : MARK_BY_ID[ornament]?.art
+                            ? <path className={replacesHead ? 'note-ornament flower-head' : 'note-ornament'} d={MARK_BY_ID[ornament].art?.path}
                                 transform={`translate(${ox} ${oy}) scale(${scale * 0.88}) translate(-12 -12)`}
                                 style={{ fill: 'none', stroke: style.color || '#1d1d1d', strokeWidth: 1.8, strokeLinejoin: 'round' }} />
                             : ghost
@@ -6992,14 +7329,19 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                       const dashStroke = studio ? { strokeWidth: 2.4 } : undefined
                       return Array.from({ length: total }, (_, li) => {
                         if (li < autoDashCount || !studio) {
-                          const dashX = x + (studio ? 20 : 16) + li * step
+                          const beat = li + 1
+                          const gapCount = Math.max(0, beatAt(beat) - noteBeatStart)
+                          const sharedX = jianpuSharedLayouts.get(measure.id)?.extraLineOffsets[0][noteIndex]?.[li]
+                          const dashX = studio && sharedX != null ? measure.x + sharedX + (measure.leadX || 0) - 6 : studio
+                            ? x + beat * numberedUnits(note) / durationBeats(note) * measure.unitX + gapCount * measure.beatGap - 6
+                            : x + 16 + li * step
                           return <line key={`extra-${li}`} className="note-extra-line" x1={dashX}
                             x2={dashX + (studio ? 12 : 22)} y1={y - 8} y2={y - 8} style={dashStroke} />
                         }
 
                         const k = li - autoDashCount
                         const crossed = Math.max(0, beatAt(durationBeats(note) + k) - noteBeatStart)
-                        const cx = x + (noteRatioBase(note) + k * 1.5) * measure.unitX + crossed * measure.beatGap
+                        const cx = x + (numberedUnits(note) + k * 1.5) * measure.unitX + crossed * measure.beatGap
                         const selected = activeDash?.noteId === note.id && activeDash.index === k
                         return <g key={`extra-${li}`} className={`note-extra-line-wrap${selected ? ' selected' : ''}`}
                           onClick={event => { event.stopPropagation(); selectDash(note, k) }}>
@@ -7010,18 +7352,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                       })
                     })()}
                     {!studio && note.connections.some(c => c.type === 'tie') && <path className="note-tie" d={`M ${x - 6} ${y - 24} Q ${x} ${y - 30} ${x + 8} ${y - 24}`} />}
-                    {(() => {
-
-                      let prevToneY = y
-                      return note.chord.map((tone, ci) => {
-                        const view = document.toJianpuOfTone(tone, displayTonic(tonic))
-                        const lowDots = view.octaveDot < 0 ? -view.octaveDot : 0
-                        const CHORD_STEP_BASE = 16.48
-                        const CHORD_STEP_FIRST_DOT = 4.0
-                        const CHORD_STEP_EXTRA_DOT = 5.3
-                        const step = CHORD_STEP_BASE + (lowDots > 0 ? CHORD_STEP_FIRST_DOT + (lowDots - 1) * CHORD_STEP_EXTRA_DOT : 0)
-                        const toneY = studio ? prevToneY - step : y + 8
-                        if (studio) prevToneY = toneY
+                    {toneLayout.map(({ view, tone, toneY }, ci) => {
                         const toneAccidental = studio ? ACCIDENTAL_GLYPHS[view.accidental] : undefined
                         const toneX = studio ? x : x + 6 + ci * 9
                         return <g key={ci}>
@@ -7040,8 +7371,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                               cy={view.octaveDot > 0 ? toneY - 13.5 - dot * 5.3 : toneY + 3.35 + dot * 5.3} />
                           ))}
                         </g>
-                      })
-                    })()}
+                    })}
                     {!studio && note.tuplet && <text className="note-tuplet" x={x + 20} y={y - 24}>{note.tuplet.actual}</text>}
                     {Array.from({ length: padSymbol ? 0 : Math.abs(jianpu.octaveDot) }, (_, dot) => {
 
@@ -7059,6 +7389,13 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
                       <circle key={dot} className="duration-dot" cx={x + (studio ? 8.5 : 18)} cy={studio ? y - 1 + dot * 7 : y - 5 - dot * 6} r={studio ? 1.6 : 2.5} />
                     ))}
+                    {studio && note.lyricCue && Array.from({ length: Math.max(1, note.lyricLines.length) }, (_, line) => {
+                      const gap = noteIndex ? x - measure.x - offsets[noteIndex - 1] : x - 5
+                      const width = Math.max(8, Math.min(lyricSize * Array.from(note.lyricCue!).length, gap - lyricSize - 6))
+                      return <text key={'cue-' + line} className="lyric-cue" x={x - lyricSize * .8} textAnchor="end"
+                        textLength={width} lengthAdjust="spacingAndGlyphs" style={{ fill: '#713e12', fontFamily: 'serif', fontSize: lyricSize }}
+                        y={y + verseGap + lyricStart(lyricSize) + line * lyricStep(lyricSize)}>{note.lyricCue}</text>
+                    })}
                     {Array.from({ length: Math.max(1, note.lyricLines.length) }, (_, line) =>
                       <LyricText key={line} extra={line > 0} x={x}
                         y={y + (studio ? verseGap + lyricStart(lyricSize) + line * lyricStep(lyricSize) : 40 + line * 16)}
@@ -7090,7 +7427,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                 const startRepeat = style === 'repeat-left' || style === 'repeat-both'
                 const startSingle = style === 'single-left'
                 const hasStartStyle = startSingle || startRepeat
-                const startX = lineStartX
+                const startX = lineStartX + (bracketStart ? 18 : 0)
                 const endRepeat = style === 'repeat-right' || style === 'repeat-both'
                 const endFinal = style === 'final' || style === 'light-heavy'
                 const next = jianpuLayout[measureIndex + 1]
@@ -7098,7 +7435,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                   ['single-left', 'repeat-left', 'repeat-both'].includes(next.barline?.style || 'none')
                 return <>
 
-                  {isLineStart && !hasStartStyle && !stackBraceRows.length && !mixedMode && !isFreeOrSplit && <line className="barline" x1={lineStartX} x2={lineStartX} y1={y1} y2={y2} />}
+                  {isLineStart && !hasStartStyle && !systemYs && !mixedMode && !isFreeOrSplit && <line className="barline" x1={lineStartX} x2={lineStartX} y1={y1} y2={y2} />}
                   {startSingle && <line className="barline" x1={startX} x2={startX} y1={y1} y2={y2} />}
                   {startRepeat && <>
                     <line className="barline barline-thick" x1={startX} x2={startX} y1={y1} y2={y2} />
@@ -7146,7 +7483,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 {renderNotation === 'jianpu' && !chordScore && !mixedMode && jianpuExtRows.filter(row => row.hasContent).map(row => {
             const { measure: extMeasure, parent: anchor, y, offsets, extraLineOffsets, parentNumber } = row
             const tonic = tonicByMeasureId.get(anchor.id)
-            const groups = underlineGroups(extMeasure.notes, offsets, anchor.x)
+            const groups = underlineGroups(extMeasure, offsets, anchor.x)
             const extAnns = document.score.annotations.filter(a => a.placement === 'extension' && Number(parentNumber) === a.measureNumber)
             const contentOffsets = extMeasure.notes.map((note, idx) => note.chordHolder ? null : offsets[idx]).filter((value): value is number => value !== null)
             const firstOffset = contentOffsets.length ? Math.min(...contentOffsets) : offsets[0] || 0
@@ -7328,6 +7665,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
         {document.score.annotations.length > 0 && (() => {
 
           const kindOrder: Record<string, number> = { section: 0, instrument: 1, performance: 2, free: 3 }
+          const endingRows = new Set(jianpuLayout.filter(m => m.ending).map(m => m.y))
           const rowsByMeasure = new Map<number, number>()
           return [...document.score.annotations]
             .filter(annotation => annotation.placement !== 'extension')
@@ -7383,9 +7721,12 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                   ? bound.y + bound.annTop - STUDIO_ANNOTATION_GAP - fontSize * 0.22
                   : bound.y - (renderNotation === 'jianpu' ? (annotation.font ? 72 : 58) : 92))
                 : annotation.y
-              const y = baseY - row * 22
+              const aboveEnding = bound && renderNotation === 'jianpu' && endingRows.has(bound.y)
+              const y = (aboveEnding
+                ? bound.y + Math.min(-36, (bound.annTop ?? -20) - 14) - (document.score.style.endingFont?.size ?? 13) - 7
+                : baseY) - row * 22
               return (
-                <text key={annotation.id} className={`score-annotation ${annotation.kind}`} x={x} y={y}
+                <text key={annotation.id} className={`score-annotation ${annotation.kind}`} data-system-label={bound?.id} x={x} y={y}
                   style={annotation.font ? {
                     fontFamily: annotation.font.family, fontSize: annotation.font.size,
                     fontWeight: annotation.font.weight, fill: annotation.font.color,
@@ -7496,7 +7837,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
 
       {studio && studioPopup === 'stack' && (() => {
         const stackMatches = selected ? selected.chord.some(tone => {
-          const view = document.toJianpuOfTone(tone)
+          const view = document.toJianpuOfTone(tone, keyboardTonic)
           return view.degree === stackDegree && view.octaveDot === stackOctaveDot && (view.accidental || '') === stackAccidental
         }) : false
         const preview = `${stackAccidental}${stackDegree}`
@@ -7536,7 +7877,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
               {selected && selected.chord.length > 0 && (
                 <span className="editor-sub">
                   当前叠音：{selected.chord.map(tone => {
-                    const view = document.toJianpuOfTone(tone)
+                    const view = document.toJianpuOfTone(tone, keyboardTonic)
                     const dots = view.octaveDot > 0 ? '·'.repeat(view.octaveDot) + '高' : view.octaveDot < 0 ? '低' + '·'.repeat(-view.octaveDot) : ''
                     return `${view.accidental}${view.degree}${dots ? `(${dots})` : ''}`
                   }).join('、')}
@@ -7560,8 +7901,9 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
                   className={measureId && current === fifths ? 'active' : ''}
 
                   onClick={() => {
-                    if (!measureId) return
-                    run(current === fifths ? document.clearMeasureKey(measureId) : document.setMeasureKey(measureId, fifths))
+                    const target = changeAtCaret()
+                    if (!target) return
+                    run(target === measureId && current === fifths ? document.clearMeasureKey(target) : document.setMeasureKey(target, fifths))
                     setStudioPopup(null)
                   }}>
                   {renderNotation === 'staff'
@@ -7677,7 +8019,7 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
       {studio && studioPopup === 'meter' && (
         <PopupPanel anchor={popupAnchor} title="变拍" onClose={() => setStudioPopup(null)}
           footer={<button className="popup-primary" disabled={!pendingMeter} onClick={() => {
-            const id = currentMeasureId()
+            const id = changeAtCaret()
             if (!id || !pendingMeter) return
             const [beats, beatType] = pendingMeter
             try { run(document.changeMeterRange(id, beats, beatType, meterToEnd)) }
@@ -7739,10 +8081,10 @@ export default function JianpuEditor({ initialXml, onClose, onSave, onChange, re
           footer={<button className="popup-primary" onClick={() => {
             if (!smartLyricText.trim()) { setStatus('请先粘贴歌词文字'); return }
             run(document.smartLyricMatch(smartLyricText, smartLyricClear, selected?.id))
-            setStatus(`已智能匹配 ${Array.from(smartLyricText).filter(ch => !/\s/.test(ch)).length} 个字`)
+            setStatus(`歌词匹配完成，请核对谱面`)
             setStudioPopup(null)
           }}>自动匹配输入</button>}>
-          <label className="popup-check"><input type="checkbox" checked={smartLyricClear} onChange={e => setSmartLyricClear(e.target.checked)} /> 清空现有歌词</label>
+          <label className="popup-check"><input type="checkbox" checked={smartLyricClear} onChange={e => setSmartLyricClear(e.target.checked)} /> 清空当前声部本声层的歌词</label>
           <textarea className="popup-textarea" rows={4} value={smartLyricText} placeholder="粘贴整段歌词，自动逐字匹配到音符"
             onChange={e => setSmartLyricText(e.target.value)} />
           <p className="popup-hint">从当前选中位置匹配，同音连线、小连线内算一个字，跳过休止符。新增歌词行，保留现有歌词，不足留空，多余忽略。</p>

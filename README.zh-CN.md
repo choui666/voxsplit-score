@@ -1,6 +1,6 @@
 # 声分宝·乐谱 VoxSplit Score — TypeScript 与 React 网页乐谱编辑器 SDK
 
-[English](README.md) · [中文开发文档](https://www.voxsplit.com/zh-CN/developers/score) · [接口目录](https://www.voxsplit.com/zh-CN/developers/score#api) · [下载 v0.1.0-alpha.1](https://github.com/choui666/voxsplit-score/releases/tag/v0.1.0-alpha.1)
+[English](README.md) · [中文开发文档](https://www.voxsplit.com/zh-CN/developers/score) · [接口目录](https://www.voxsplit.com/zh-CN/developers/score#api) · [下载 v0.1.0-alpha.2](https://github.com/choui666/voxsplit-score/releases/tag/v0.1.0-alpha.2)
 
 **VoxSplit Score** 可以为网页接入在线制谱、乐谱编辑、播放和打印功能。你可以直接嵌入支持 15 种谱型的 React 编辑器，也可以用 TypeScript 读写 MusicXML、自建输入界面，或把乐谱渲染成 SVG 用于曲谱库预览。
 
@@ -44,10 +44,10 @@ Core 与 React Lite 按 [Apache-2.0](LICENSE) 开源。Studio 及其 SVG 渲染�
 
 ## 快速接入
 
-从 [GitHub 测试版](https://github.com/choui666/voxsplit-score/releases/tag/v0.1.0-alpha.1) 下载 `.tgz` 文件至 React 19 项目根目录。Studio 安装全部三个包，Lite 安装前两个，仅使用 Core 则只装第一个。当前版本未发布到 npm。
+从 [GitHub 测试版](https://github.com/choui666/voxsplit-score/releases/tag/v0.1.0-alpha.2) 下载 `.tgz` 文件至 React 19 项目根目录。Studio 安装全部三个包，Lite 安装前两个，仅使用 Core 则只装第一个。
 
 ```sh
-npm install ./voxsplit-score-core-0.1.0-alpha.1.tgz ./voxsplit-score-react-0.1.0-alpha.1.tgz ./voxsplit-score-studio-0.1.0-alpha.1.tgz
+npm install ./voxsplit-score-core-0.1.0-alpha.2.tgz ./voxsplit-score-react-0.1.0-alpha.2.tgz ./voxsplit-score-studio-0.1.0-alpha.2.tgz
 ```
 
 ### 在 React 中嵌入钢琴谱编辑器

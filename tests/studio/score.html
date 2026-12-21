@@ -48,7 +48,7 @@
     }
     function setup(i, kind) {
       let doc = ScoreDocument.fromXML(newScoreXml(kinds[i]))
-      if (i !== 2 || kind === 'tuple') {
+      if (i !== 2 || kind === 'tuple' || kind === 'connection') {
         let m = doc.partsList()[0].measures[1]
         let p = i >= 3 && i <= 7 ? { string: 1, fret: 0 } : null
         if (i === 2) doc.deleteNotes(m.notes.map((n) => n.id)).execute()
@@ -62,11 +62,14 @@
           p,
         )
         cmd.execute()
+        // A connection needs a real destination. One note alone must leave the XML unchanged.
+        if (kind === 'connection')
+          doc.insertNote(m.id, cmd.resultId, { step: p ? 'E' : 'C', alter: 0, octave: 4, type: '16th' }, false, 'note', 1, p).execute()
         if (kind === 'mark')
           for (let id of ['accent', 'trill']) doc.toggleOrnament(cmd.resultId, id).execute()
       }
       mount(i, doc.toXML())
-      if (i === 2 && kind === 'tuple') {
+      if (i === 2 && (kind === 'tuple' || kind === 'connection')) {
         tab('音符')
         press('.chord-melody-note')
       } else if (i === 2) {

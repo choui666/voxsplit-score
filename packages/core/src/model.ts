@@ -3,7 +3,7 @@ import type {
   EditorPart, EditorScore, GraceNote, InstrumentKind, JianpuView, MeasureEnding, NotationType, NoteConnection, NoteType, OrnamentStyle,
   PlaybackSettings, RepeatTerm, ValidationIssue,
 } from './types.js'
-import { isMarkId, assertMarkId, markContainer } from './marks.js'
+import { isMarkId, assertMarkId, markContainer, markSelector, markId, markTag, migrateMarkNames } from './marks.js'
 import { INSTRUMENTS } from './templates.js'
 import { chordTextOf, degreeToChordRoot } from './harmony.js'
 
@@ -408,6 +408,7 @@ export class ScoreDocument {
       scoreType: 'jianpu',
     }
     const model = new ScoreDocument(doc, score)
+    migrateMarkNames(doc)
     model.loadStyle()
     model.loadExtendedStyle()
 
@@ -444,10 +445,13 @@ export class ScoreDocument {
       score.parts.push(part)
       model.parts.set(part.id, part)
 
+      let activeFifths = score.fifths
       const measureEls = Array.from(partEl.getElementsByTagName('measure'))
+      const openEndings = new Map<string, number>()
       measureEls.forEach((measureEl, index) => {
         const measureId = `${partId}-m${index + 1}`
-        const barlineEl = Array.from(measureEl.children).find(el => el.tagName.toLowerCase() === 'barline')
+        const styledBars = Array.from(measureEl.children).filter(el => el.tagName.toLowerCase() === 'barline' && el.querySelector('bar-style'))
+        const barlineEl = styledBars.find(el => el.getAttribute('location') !== 'left') ?? styledBars[0] ?? measureEl.querySelector('barline') ?? undefined
         const barlineStyle = barlineEl?.getElementsByTagName('bar-style')[0]?.textContent?.trim()
         const repeats = Array.from(measureEl.querySelectorAll('barline > repeat'))
         const repeatEl = repeats.find(el => el.getAttribute('direction') === 'backward') || repeats[0]
@@ -463,10 +467,25 @@ export class ScoreDocument {
             ? (barlineEl?.getAttribute('location') === 'left' ? 'single-left' : 'single') : barlineStyle as BarlineStyle }
         }
         // 房号可能挂在后面追加的 <barline> 上，不能只看第一个 barline，否则保存后重开会丢房号
-        const endingEl = Array.from(measureEl.children)
-          .filter(el => el.tagName.toLowerCase() === 'barline')
-          .map(el => el.getElementsByTagName('ending')[0])
-          .find(Boolean)
+        // MusicXML stores the two ends separately. A closing bar must not
+        // generate a second numbered bracket, even if it precedes a start in XML.
+        const endings = Array.from(measureEl.querySelectorAll('barline > ending'))
+        const endingEl = endings.find(e => !['stop', 'discontinue'].includes(e.getAttribute('type') || ''))
+        const ending = endingEl ? modelEnding(endingEl) : null
+        if (endingEl && !endingEl.hasAttribute('data-length')) openEndings.set(endingEl.getAttribute('number') || '1', index)
+        for (const close of endings) {
+          const type = close.getAttribute('type')
+          if (type !== 'stop' && type !== 'discontinue') continue
+          const key = close.getAttribute('number') || '1'
+          const start = openEndings.get(key)
+          if (start === undefined) continue
+          const span = start === index ? ending : part.measures[start]?.ending
+          if (span) {
+            span.length = index - start + 1
+            span.closed = type === 'stop'
+          }
+          openEndings.delete(key)
+        }
         // 变速标记优先读本编辑器自己写的 data-tempo-mark（保存→重开必须还在），
         // 其次兼容外部 MusicXML 的意大利语速度术语。
         const tempoWords = Array.from(measureEl.children)
@@ -494,7 +513,7 @@ export class ScoreDocument {
           number: measureEl.getAttribute('number') || String(index + 1),
           notes: [],
           barline,
-          ending: endingEl ? modelEnding(endingEl) : null,
+          ending,
           tempoMark,
           clef,
           keyChange: keyFifths !== undefined && index > 0 ? Number.parseInt(keyFifths, 10) || 0 : null,
@@ -512,6 +531,7 @@ export class ScoreDocument {
           pickup: measureEl.getAttribute('implicit') === 'yes' || measureEl.getAttribute('data-pickup') === 'true',
           pedal: pedalMark,
         }
+        activeFifths = measure.keyChange ?? activeFifths
         part.measures.push(measure)
         model.measures.set(measure.id, measure)
         model.elements.set(measure.id, measureEl)
@@ -529,7 +549,7 @@ export class ScoreDocument {
             if (tone) pendingGraces.push({ tone: string > 0 ? { ...tone, string } : tone, position, type: graceType })
             continue
           }
-          const note = model.parseNoteElement(noteEl, divisions)
+          const note = model.parseNoteElement(noteEl, divisions, KEY_BY_FIFTHS[activeFifths] || score.tonic)
           note.id = `${partId}-${note.id}`
           const allGraces = pendingGraces.splice(0)
           const beforeGraces = allGraces.filter(g => g.position === 'before')
@@ -544,7 +564,15 @@ export class ScoreDocument {
           }))
           if (noteEl.getElementsByTagName('chord').length > 0) {
             const tone = model.parseChordTone(noteEl.getElementsByTagName('pitch')[0])
-            if (tone && lastMainNote) lastMainNote.chord.push(tone)
+            if (tone && lastMainNote) {
+              const string = Number(noteEl.querySelector('technical > string')?.textContent)
+              const fret = Number(noteEl.querySelector('technical > fret')?.textContent)
+              if (Number.isInteger(string) && string > 0 && Number.isInteger(fret) && fret >= 0) {
+                tone.string = string
+                tone.fret = fret
+              }
+              lastMainNote.chord.push(tone)
+            }
             continue
           }
           measure.notes.push(note)
@@ -602,7 +630,7 @@ export class ScoreDocument {
     return { step, alter, octave }
   }
 
-  private parseNoteElement(el: Element, divisions: number): EditorNote {
+  private parseNoteElement(el: Element, divisions: number, tonic = this.score.tonic): EditorNote {
     const rest = el.getElementsByTagName('rest').length > 0
     const pitch = el.getElementsByTagName('pitch')[0]
     const main = this.parseChordTone(pitch)
@@ -628,8 +656,8 @@ export class ScoreDocument {
     const ornamentStyles: Record<string, OrnamentStyle> = Object.create(null)
     let hairpinSteps: number | undefined
     const ornaments: string[] = []
-    for (const child of el.querySelectorAll('notations > ornaments > *, notations > articulations > *')) {
-      const name = child.tagName
+    for (const child of el.querySelectorAll(markSelector)) {
+      const name = markId(child)
       if (!isMarkId(name)) continue
       ornaments.push(name)
       if (name === 'dy11' || name === 'dy12') {
@@ -672,7 +700,7 @@ export class ScoreDocument {
     const chordWords = chordSymbolEl?.getElementsByTagName('words')[0]?.textContent?.trim() || ''
     const chordSymbol = chordWords
       || (chordSymbolEl && chordSymbolEl.tagName.toLowerCase() === 'harmony'
-        ? (chordMark?.root ? chordTextOf(chordMark, this.score.tonic) : harmonyChordName(chordSymbolEl))
+        ? (chordMark?.root ? chordTextOf(chordMark, tonic) : harmonyChordName(chordSymbolEl))
         : '')
     const stemEl = el.getElementsByTagName('stem')[0]
     const beamEl = el.getElementsByTagName('beam')[0]
@@ -701,6 +729,7 @@ export class ScoreDocument {
       ornaments,
       ornamentStyles, hairpinSteps,
       chordSymbol,
+      lyricCue: el.getAttribute('data-lyric-cue') || undefined,
       lyricLines: lyrics,
       stem: stemEl ? (stemEl.textContent?.trim() as 'up' | 'down') : null,
       beam: beamEl ? {
@@ -714,6 +743,7 @@ export class ScoreDocument {
       } : null,
       string: technical?.getElementsByTagName('string')[0]?.textContent
         ? Number.parseInt(technical.getElementsByTagName('string')[0].textContent || '0', 10) || null : null,
+      fretVisible: el.getAttribute('data-fret-visible') === 'true' || undefined,
       fret: technical?.getElementsByTagName('fret')[0]?.textContent
         ? Number.parseInt(technical.getElementsByTagName('fret')[0].textContent || '0', 10) : null,
       fingering: technical?.getElementsByTagName('fingering')[0]?.textContent
@@ -946,6 +976,7 @@ export class ScoreDocument {
     work.setAttribute('data-chord-box', JSON.stringify(this.score.chordBox))
     work.setAttribute('data-header-display', JSON.stringify(this.score.headerDisplay))
     work.setAttribute('data-score-type', this.score.scoreType)
+    work.setAttribute('data-mark-format', 'musicxml')
   }
 
   addAnnotation(text: string, kind: Annotation['kind'] = 'section', measureNumber = 0, x = 40, y = 30, sectionColor?: string): Command {
@@ -1070,11 +1101,14 @@ export class ScoreDocument {
       label,
       execute: () => {
         mutate(measure)
+        if (measure.keyChange !== before.keyChange) this.rewriteChordSymbols(true)
         const current = this.elements.get(id)
         if (current) this.writeMeasureExtras(measure, current)
       },
       undo: () => {
+        const changedKey = measure.keyChange !== before.keyChange
         Object.assign(measure, before)
+        if (changedKey) this.rewriteChordSymbols(true)
         const current = this.elements.get(id)
         if (current) this.writeMeasureExtras(measure, current)
       },
@@ -1287,12 +1321,31 @@ export class ScoreDocument {
     }
   }
 
-  private rewriteChordSymbols(): void {
-    for (const note of this.allNotes()) {
-      if (!note.chordMark || (!note.chordMark.root && !note.chordMark.bass)) continue
-      // 以整谱设置为准：和弦自己存的 display 可能是写谱时的旧值
-      note.chordMark.display = this.score.chordDisplay
-      note.chordSymbol = chordTextOf({ ...note.chordMark, display: this.score.chordDisplay }, this.score.tonic)
+  private fifthsAt(id: string) {
+    const target = this.noteMeasure(id)
+    for (const part of this.score.parts) {
+      let fifths = this.score.fifths
+      for (const measure of part.measures) {
+        fifths = measure.keyChange ?? fifths
+        if (measure === target) return fifths
+      }
+    }
+    return this.score.fifths
+  }
+
+  private rewriteChordSymbols(localOnly = false): void {
+    for (const part of this.score.parts) {
+      let fifths = this.score.fifths
+      for (const measure of part.measures) {
+        fifths = measure.keyChange ?? fifths
+        for (const note of measure.notes) {
+          const mark = note.chordMark
+          if (!mark || (!mark.root && !mark.bass) || mark.mark) continue
+          if (localOnly && mark.display !== 'degree') continue
+          if (!localOnly) mark.display = this.score.chordDisplay
+          note.chordSymbol = chordTextOf(mark, KEY_BY_FIFTHS[fifths] || this.score.tonic)
+        }
+      }
     }
   }
 
@@ -1393,17 +1446,42 @@ export class ScoreDocument {
   smartLyricMatch(text: string, clearExisting = false, startNoteId?: string): Command {
     const chars = Array.from(text).filter(ch => !/\s/.test(ch))
     const notes = this.allNotes()
-    const startIndex = Math.max(0, notes.findIndex(note => note.id === startNoteId))
-    const targets = notes.slice(startIndex).filter(note => note.kind !== 'rest')
-    const commands: Command[] = []
-    if (clearExisting) {
-      for (const note of this.allNotes()) {
-        commands.push(this.setLyricLine(note.id, 0, ''))
-        for (let i = 1; i < note.lyricLines.length; i++) commands.push(this.setLyricLine(note.id, i, ''))
+    const start = startNoteId ? this.getNote(startNoteId) : notes.find(note => note.kind !== 'rest')
+    const part = start && this.score.parts.find(p => p.visible && p.measures.some(m => m.notes.some(n => n.id === start.id)))
+    if (!part || !start || !chars.length) return this.batch('智能歌词匹配', [])
+    const voice = part.measures.flatMap(m => m.notes).filter(n => n.voice === start.voice)
+    const targets: EditorNote[] = []
+    const held = new Set<string>()
+    let started = false
+    for (const note of voice) {
+      if (note.id === start.id) started = true
+      const continuation = held.size > 0 || note.connections.some(c => c.role !== 'start')
+      if (started && !continuation && note.kind !== 'rest') targets.push(note)
+      for (const connection of note.connections) {
+        const key = connection.type + connection.number
+        if (connection.role === 'stop') held.delete(key)
+        else held.add(key)
       }
     }
-    targets.forEach((note, index) => {
-      commands.push(this.setLyricLine(note.id, 0, chars[index] ?? ''))
+    if (!targets.length) return this.batch('智能歌词匹配', [])
+    // Preserve previous verses and avoid allocating empty lines for unused trailing notes.
+    let line = 0
+    if (!clearExisting) {
+      for (const note of voice) note.lyricLines.forEach((word, i) => {
+        if (word) line = Math.max(line, i + 1)
+      })
+    }
+    const commands: Command[] = []
+    if (clearExisting) {
+      for (const note of voice) {
+        if (note.lyricLines.some(Boolean)) commands.push(this.noteCommand('清空歌词', note.id, target => {
+          target.lyricLines = []
+          target.lyric = ''
+        }))
+      }
+    }
+    targets.slice(0, chars.length).forEach((note, index) => {
+      commands.push(this.setLyricLine(note.id, line, chars[index]))
     })
     return this.batch('智能歌词匹配', commands)
   }
@@ -1477,6 +1555,20 @@ export class ScoreDocument {
         for (const following of list.slice(index + 1)) {
           commands.push(this.setMeasureTime(following.id, beats, beatType))
         }
+      } else if (!list[index + 1] && this.score.scoreType !== 'chord' &&
+        (previous.beats !== beats || previous.beatType !== beatType)) {
+        // A single-bar override at the end must not leak into the next row.
+        const restore = { beats: previous.beats, beatType: previous.beatType }
+        const add = this.insertMeasure(list[index].id)
+        let reset: Command | undefined
+        commands.push(add, {
+          label: '恢复原拍号',
+          execute: () => {
+            reset = this.setMeasureTime(add.resultId!, restore.beats, restore.beatType)
+            reset.execute()
+          },
+          undo: () => reset?.undo(),
+        })
       } else if (list[index + 1] && !list[index + 1].timeChange &&
         (previous.beats !== beats || previous.beatType !== beatType)) {
         commands.push(this.setMeasureTime(list[index + 1].id, previous.beats, previous.beatType))
@@ -2339,10 +2431,10 @@ export class ScoreDocument {
     }
 
     // 演奏记号 + 连线（保留 notations 下未知子元素）
-    const priorMarks = Array.from(el.querySelectorAll('notations > ornaments > *, notations > articulations > *'))
+    const priorMarks = Array.from(el.querySelectorAll(markSelector))
     Array.from(el.getElementsByTagName('notations')).forEach(node => {
       Array.from(node.children).forEach(child => {
-        if (['ornaments', 'articulations', 'tied', 'slur'].includes(child.tagName.toLowerCase())) child.remove()
+        if (['ornaments', 'articulations', 'tied', 'slur', 'fermata', 'arpeggiate'].includes(child.tagName.toLowerCase())) child.remove()
       })
     })
     let notationsEl = el.getElementsByTagName('notations')[0]
@@ -2351,10 +2443,12 @@ export class ScoreDocument {
       if (note.ornaments.length > 0) {
         let group: Element | undefined
         for (const name of note.ornaments) {
-          const i = priorMarks.findIndex(child => child.tagName === name)
-          const child = i < 0 ? this.doc.createElement(name) : priorMarks.splice(i, 1)[0]
-          const container = child.parentElement?.tagName === 'articulations' ? 'articulations' : markContainer(name)
-          if (!group || group.tagName !== container) {
+          const tag = markTag(name)
+          const i = priorMarks.findIndex(child => child.tagName === tag)
+          const child = i < 0 ? this.doc.createElement(tag) : priorMarks.splice(i, 1)[0]
+          const container = child.parentElement?.tagName === 'articulations' ? 'articulations' : markContainer(tag)
+          if (container === 'notations') group = notationsEl
+          else if (!group || group.tagName !== container) {
             group = this.doc.createElement(container)
             notationsEl.appendChild(group)
           }
@@ -2403,6 +2497,10 @@ export class ScoreDocument {
         if (tag === 'technical' || tag === 'arrow') child.remove()
       })
     })
+    if (note.lyricCue) el.setAttribute('data-lyric-cue', note.lyricCue)
+    else el.removeAttribute('data-lyric-cue')
+    if (note.fretVisible) el.setAttribute('data-fret-visible', 'true')
+    else el.removeAttribute('data-fret-visible')
     if (note.string !== null || note.fret !== null || note.fingering !== null || note.stroke) {
       let notations = el.getElementsByTagName('notations')[0]
       if (!notations) { notations = this.doc.createElement('notations'); el.appendChild(notations) }
@@ -2454,6 +2552,11 @@ export class ScoreDocument {
       chordEl.appendChild(p)
       chordEl.appendChild(this.doc.createElement('duration')).textContent = String(note.divisions * heldBeats(note))
       chordEl.appendChild(this.doc.createElement('type')).textContent = note.type
+      if (tone.string != null && tone.fret != null) {
+        const technical = chordEl.appendChild(this.doc.createElement('notations')).appendChild(this.doc.createElement('technical'))
+        this.setChildText(technical, 'string', String(tone.string))
+        this.setChildText(technical, 'fret', String(tone.fret))
+      }
       el.parentElement?.insertBefore(chordEl, chordAfter.nextSibling)
       chordAfter = chordEl
     }
@@ -2611,7 +2714,12 @@ export class ScoreDocument {
         if (current) this.writeNote(note, current)
       },
       undo: () => {
-        Object.assign(note, before)
+        // JSON omits unset optional fields. Clear fields introduced by this command
+        // and keep the snapshot immutable across repeated undo/redo cycles.
+        for (const key of Object.keys(note)) {
+          if (!Object.prototype.hasOwnProperty.call(before, key)) Reflect.deleteProperty(note, key)
+        }
+        Object.assign(note, JSON.parse(JSON.stringify(before)))
         const parsed = new DOMParser().parseFromString(beforeHTML, 'application/xml').documentElement
         const restored = this.doc.importNode(parsed, true)
         const current = this.elements.get(id)
@@ -2687,7 +2795,7 @@ export class ScoreDocument {
       note.alter = alter
       note.octave = octave
       if (position) { note.string = position.string; note.fret = position.fret }
-      note.accidentalDisplay = accidentalDisplayOf(step, alter, this.score.fifths)
+      note.accidentalDisplay = accidentalDisplayOf(step, alter, this.fifthsAt(id))
     })
   }
 
@@ -2743,6 +2851,10 @@ export class ScoreDocument {
       if (note.kind === 'rest') this.setPitchFromMidi(note, this.tonicMidi())
       else { note.kind = 'rest'; note.step = ''; note.alter = 0; note.octave = 4 }
     })
+  }
+
+  setLyricCue(id: string, text: string): Command {
+    return this.noteCommand('修改演唱提示', id, note => { note.lyricCue = text.trim() || undefined })
   }
 
   setLyric(id: string, text: string): Command {
@@ -3025,47 +3137,100 @@ export class ScoreDocument {
     })
   }
 
-  // 连线必须两端配对（start↔stop）才画得出弧线：原来只给点中的音符写 role:'start'，
-  // 从不给下一个音符写 'stop'，导出的 XML 永远是单端 <tied type="start">，渲染器配对失败就不画弧
-  // 现在无论点的是起点还是终点，都把同小节内配对的另一端一起带上。
+  // Only follow one voice within one part. A blank bar is a break in the line.
+  setPickup(enabled: boolean): Command {
+    const first = this.score.parts.flatMap(p => p.measures.slice(0, 1))
+    const apply = (m: EditorMeasure, value: boolean) => {
+      m.pickup = value
+      const el = this.elements.get(m.id)
+      el?.removeAttribute('data-pickup')
+      if (value) el?.setAttribute('implicit', 'yes')
+      else el?.removeAttribute('implicit')
+    }
+    const before = first.map(m => !!m.pickup)
+    return {
+      label: '首小节弱起',
+      execute: () => first.forEach(m => apply(m, enabled)),
+      undo: () => first.forEach((m, i) => apply(m, before[i])),
+    }
+  }
+
+  setFretVisible(id: string, enabled: boolean): Command {
+    return this.noteCommand('单音品位', id, note => { note.fretVisible = enabled || undefined })
+  }
+
+  toggleConnectionRange(first: string, last: string): Command {
+    const a = this.notes.get(first)
+    const b = this.notes.get(last)
+    const part = this.score.parts.find(p => p.measures.some(m => m.notes.some(n => n.id === first)))
+    if (!a || !b || !part || a === b || a.kind === 'rest' || b.kind === 'rest' || a.voice !== b.voice)
+      throw new Error('请选择同声部同声层的两个音符')
+    const line = part.measures.flatMap(m => m.notes.filter(n => n.voice === a.voice))
+    if (!line.includes(b)) throw new Error('连线不能跨声部')
+    const left = Math.min(line.indexOf(a), line.indexOf(b))
+    const right = Math.max(line.indexOf(a), line.indexOf(b))
+    const type = right === left + 1 && this.midiOf(a) === this.midiOf(b) ? 'tie' : 'slur'
+    const span = line.slice(left, right + 1)
+    const existing = line[left].connections.find(c => c.type === type && c.role === 'start' &&
+      line[right].connections.some(d => d.type === type && d.number === c.number && d.role === 'stop') &&
+      !span.slice(1, -1).some(n => n.connections.some(d => d.type === type && d.number === c.number)))
+    const used = new Set<number>()
+    for (const n of line.slice(0, left)) for (const c of n.connections.filter(c => c.type === type)
+      .sort((a,b) => Number(a.role === 'start') - Number(b.role === 'start'))) {
+      if (c.role === 'start') used.add(c.number)
+      else used.delete(c.number)
+    }
+    for (const n of span) for (const c of n.connections) if (c.type === type) used.add(c.number)
+    let number = existing?.number ?? 1
+    if (!existing) while (used.has(number)) number++
+    const change = (id: string, role: NoteConnection['role']) => this.noteCommand('指定连线端点', id, n => {
+      if (existing) n.connections = n.connections.filter(c => c.type !== type || c.role !== role || c.number !== number)
+      else n.connections.push({ type, number, role })
+    })
+    return this.batch('指定连线端点', [change(line[left].id, 'start'), change(line[right].id, 'stop')])
+  }
+
   toggleConnection(id: string, type: NoteConnection['type']): Command {
     const note = this.notes.get(id)
     if (!note) throw new Error(`音符 ${id} 不存在`)
     const label = type === 'tie' ? '切换同音连线' : '切换连音线'
     const measure = this.noteMeasure(id)
-    const list = measure?.notes || []
-    const selfIndex = list.findIndex(n => n.id === id)
-    const own = note.connections.find(c => c.type === type)
-    const commands: Command[] = []
-    if (own) {
-      // 已存在：不管点中的是起点还是终点，都找到另一端一起摘掉，避免留下单端残留。
-      let partnerId: string | undefined
-      if (own.role === 'start') {
-        for (let i = selfIndex + 1; i < list.length; i++) {
-          if (list[i].connections.some(c => c.type === type && c.role !== 'start')) { partnerId = list[i].id; break }
-        }
-      } else {
-        for (let i = selfIndex - 1; i >= 0; i--) {
-          if (list[i].connections.some(c => c.type === type && c.role === 'start')) { partnerId = list[i].id; break }
+    const bars = measure && this.score.parts.find(p => p.measures.includes(measure))?.measures
+    if (!bars || !measure || note.kind === 'rest') return this.batch(label, [])
+    const own = note.connections.find(c => c.type === type && c.role === 'start')
+      ?? note.connections.find(c => c.type === type)
+    const step = own?.role === 'stop' ? -1 : 1
+    const otherRole = step === 1 ? 'stop' : 'start'
+    const number = own?.number ?? 1
+    const matches = (c: NoteConnection) => c.type === type && c.number === number
+    const partner = () => {
+      for (let b = bars.indexOf(measure); b >= 0 && b < bars.length; b += step) {
+        const line = bars[b].notes.filter(n => n.voice === note.voice)
+        if (!line.length) break
+        const first = bars[b] === measure ? line.findIndex(n => n.id === id) + step : step > 0 ? 0 : line.length - 1
+        for (let k = first; k >= 0 && k < line.length; k += step) {
+          const n = line[k]
+          if (own) {
+            if (n.connections.some(c => matches(c) && c.role === otherRole)) return n
+            if (n.connections.some(matches)) return
+          } else {
+            if (type === 'tie' && (n.kind === 'rest' || this.midiOf(n) !== this.midiOf(note))) return
+            if (n.kind !== 'rest') return n
+          }
         }
       }
-      commands.push(this.noteCommand(label, id, n => { n.connections = n.connections.filter(c => c.type !== type) }))
-      if (partnerId) commands.push(this.noteCommand(label, partnerId, n => { n.connections = n.connections.filter(c => c.type !== type) }))
-    } else {
-      // 新建：本音符当起点，配对同小节内紧随其后的下一个（跳过休止符）音符当终点。
-      let targetId: string | undefined
-      for (let i = selfIndex + 1; i < list.length; i++) {
-        if (list[i].kind === 'rest') continue
-        targetId = list[i].id
-        break
-      }
-      commands.push(this.noteCommand(label, id, n => {
-        n.connections = [...n.connections.filter(c => c.type !== type), { type, number: 1, role: 'start' }]
-      }))
-      if (targetId) commands.push(this.noteCommand(label, targetId, n => {
-        n.connections = [...n.connections.filter(c => c.type !== type), { type, number: 1, role: 'stop' }]
-      }))
     }
+    const target = partner()
+    if (!own && (!target || target.connections.some(c => matches(c) && c.role === 'stop'))) {
+      return this.batch(label, [])
+    }
+    // A middle note can end one tie and start another. Keep the other endpoint intact.
+    const change = (key: string, role: NoteConnection['role']) => this.noteCommand(label, key, n => {
+      if (own) n.connections = n.connections.filter(c => !(matches(c) && c.role === role))
+      else n.connections = [...n.connections, { type, number, role }]
+    })
+    const commands = [change(id, own?.role ?? 'start')]
+    if (target) commands.push(change(target.id, otherRole))
     return this.batch(label, commands)
   }
 
@@ -3091,7 +3256,7 @@ export class ScoreDocument {
         note.chordMark.quality = ''
         note.chordMark.bass = ''
       } else if (next.root || next.bass) {
-        note.chordSymbol = chordTextOf({ ...next, display: this.score.chordDisplay }, this.score.tonic)
+        note.chordSymbol = chordTextOf({ ...next, display: this.score.chordDisplay }, KEY_BY_FIFTHS[this.fifthsAt(id)] || this.score.tonic)
       } else note.chordSymbol = ''
     })
   }
@@ -3171,8 +3336,12 @@ export class ScoreDocument {
   /** 简谱任意叠音：按「级数 + 八度点 + 变音」叠加/取消一个同时发声的音（如 2/6、#1/6、1/4）。 */
   toggleChordDegree(id: string, degree: number, octaveDot = 0, accidental: '' | '#' | 'b' = ''): Command {
     return this.noteCommand('切换叠音', id, note => {
-      const midi = this.midiFromView({ degree: Math.max(1, Math.min(7, degree)), octaveDot, accidental })
-      const tone = this.pitchFromMidi(midi)
+      const fifths = this.fifthsAt(id)
+      const tonic = KEY_BY_FIFTHS[fifths] || this.score.tonic
+      const index = STEP_DIATONIC[tonic[0]] + Math.max(1, Math.min(7, degree)) - 1
+      const step = 'CDEFGAB'[index % 7]
+      const alter = keyAlterOf(fifths, step) + (accidental === '#' ? 1 : accidental === 'b' ? -1 : 0)
+      const tone = { step, alter, octave: 4 + octaveDot + Math.floor(index / 7) }
       const same = (t: ChordTone) => t.step === tone.step && t.alter === tone.alter && t.octave === tone.octave
       note.chord = note.chord.some(same) ? note.chord.filter(t => !same(t)) : [...note.chord, tone]
     })

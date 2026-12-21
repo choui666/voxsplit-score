@@ -1,6 +1,6 @@
 # VoxSplit Score — Sheet music editor SDK for TypeScript and React
 
-[简体中文](README.zh-CN.md) · [Developer guide](https://www.voxsplit.com/developers/score) · [API reference](https://www.voxsplit.com/developers/score#api) · [Download v0.1.0-alpha.1](https://github.com/choui666/voxsplit-score/releases/tag/v0.1.0-alpha.1)
+[简体中文](README.zh-CN.md) · [Developer guide](https://www.voxsplit.com/developers/score) · [API reference](https://www.voxsplit.com/developers/score#api) · [Download v0.1.0-alpha.2](https://github.com/choui666/voxsplit-score/releases/tag/v0.1.0-alpha.2)
 
 **VoxSplit Score** lets you build a browser-based sheet music editor, add an interactive score to a React app, or render MusicXML as SVG. Bring your own interface with the TypeScript editing engine, or embed a ready-made editor with 15 score templates.
 
@@ -46,10 +46,10 @@ Use trusted files up to 8 MB. Keep the original file because conversion can lose
 
 ## Quick start
 
-Download the `.tgz` archives from the [GitHub pre-release](https://github.com/choui666/voxsplit-score/releases/tag/v0.1.0-alpha.1) into your React 19 project. This alpha is distributed through GitHub only. Install all three for Studio, the first two for Lite, or just the first for Core.
+Download the `.tgz` archives from the [GitHub pre-release](https://github.com/choui666/voxsplit-score/releases/tag/v0.1.0-alpha.2) into your React 19 project. Install all three for Studio, the first two for Lite, or just the first for Core.
 
 ```sh
-npm install ./voxsplit-score-core-0.1.0-alpha.1.tgz ./voxsplit-score-react-0.1.0-alpha.1.tgz ./voxsplit-score-studio-0.1.0-alpha.1.tgz
+npm install ./voxsplit-score-core-0.1.0-alpha.2.tgz ./voxsplit-score-react-0.1.0-alpha.2.tgz ./voxsplit-score-studio-0.1.0-alpha.2.tgz
 ```
 
 ### Embed a React sheet music editor

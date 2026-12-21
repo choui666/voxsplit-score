@@ -21,7 +21,7 @@ export function percussionKindOf(scoreType: string): PercussionKind | null {
   return (PERCUSSION_KINDS as string[]).includes(scoreType) ? scoreType as PercussionKind : null
 }
 
-export type PercussionHead = 'normal' | 'x' | 'circle-x'
+export type PercussionHead = 'normal' | 'x' | 'circle-x' | 'diamond'
 
 export interface PercussionPlacement {
 
@@ -37,15 +37,16 @@ export function pitchMidi(step: string, alter: number, octave: number): number {
 }
 
 const DRUM_KIT_MAP: Record<number, [number, PercussionHead]> = {
-  35: [-2, 'normal'], 36: [-2, 'normal'], // 底鼓
-  37: [2, 'x'], 38: [2, 'normal'], 40: [2, 'normal'], // 军鼓 / 边击
-  41: [1, 'normal'], 43: [1, 'normal'], // 落地嗵
-  45: [3, 'normal'], 47: [3, 'normal'], // 中音嗵
-  48: [4, 'normal'], 50: [4, 'normal'], // 高音嗵
-  42: [7, 'x'], 44: [6, 'x'], // 踩镲闭 / 踩镲脚
-  46: [7, 'circle-x'], // 开镲
-  49: [8, 'x'], 52: [8, 'x'], 55: [8, 'x'], 57: [8, 'x'], // 碎镲类
-  51: [8, 'x'], 53: [8, 'x'], 59: [8, 'x'], // 叮叮镲类
+  // Staff steps count up from the bottom line. GM numbers remain the stored pitches.
+  35: [1, 'normal'], 36: [1, 'normal'], // alternate kick / kick
+  37: [5, 'x'], 38: [5, 'normal'], 40: [5, 'normal'],
+  41: [3, 'normal'], 43: [3, 'normal'],
+  45: [6, 'normal'], 47: [7, 'normal'],
+  48: [8, 'normal'], 50: [8, 'normal'],
+  42: [9, 'x'], 44: [-1, 'x'], 46: [9, 'circle-x'],
+  49: [10, 'x'], 52: [12, 'x'], 55: [10, 'x'], 57: [10, 'x'],
+  51: [8, 'x'], 53: [8, 'diamond'], 59: [8, 'x'],
+  54: [6, 'diamond'], 56: [7, 'diamond'],
 }
 
 const LUOGU_MAP: Record<number, [number, PercussionHead]> = {
@@ -105,6 +106,13 @@ export const PERCUSSION_PADS: Record<PercussionKind, PercussionPad[]> = {
     { label: '高嗵', step: 'C', alter: 0, octave: 3 },
     { label: '碎镲', step: 'C', alter: 1, octave: 3 },
     { label: '叮叮', step: 'D', alter: 1, octave: 3 },
+    { label: '脚踩镲', step: 'G', alter: 1, octave: 2 },
+    { label: '原声底鼓', step: 'B', alter: 0, octave: 1 },
+    { label: '中高嗵', step: 'B', alter: 0, octave: 2 },
+    { label: '镲帽', step: 'F', alter: 0, octave: 3 },
+    { label: '铃鼓', step: 'F', alter: 1, octave: 3 },
+    { label: '牛铃', step: 'G', alter: 1, octave: 3 },
+    { label: '水镲', step: 'E', alter: 0, octave: 3 },
   ],
   luogu: [
     { label: '大鼓', symbol: '咚', step: 'C', alter: 0, octave: 3 },

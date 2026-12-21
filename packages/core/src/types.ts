@@ -184,6 +184,8 @@ export interface JianpuView {
 }
 
 export interface ChordTone {
+  string?: number
+  fret?: number
   step: string
   alter: number
   octave: number
@@ -237,6 +239,7 @@ export interface EditorNote {
   // 结构化和弦标记
   chordMark: ChordMark | null
   // 歌词行（第一行与 lyric 同步）
+  lyricCue?: string
   lyricLines: string[]
   // 五线谱：符干方向
   stem: 'up' | 'down' | 'none' | null
@@ -250,6 +253,7 @@ export interface EditorNote {
   string: number | null
   // 六线谱：品位（0=空弦）
   fret: number | null
+  fretVisible?: boolean
   // 六线谱：左手指法（1=食指 2=中指 3=无名指 4=小指 0=拇指）
   fingering: number | null
   // 六线谱：拨/扫弦方向（down/up）
@@ -566,6 +570,8 @@ export interface EditorScore {
   chordBox: ChordBoxStyle
   // 谱头显示：调号/拍号/速度是否显示（B16/B58/B76）
   headerDisplay: {
+    expression?: string
+    showMeterChanges?: boolean
     showKey: boolean
     showTime: boolean
     showTempo: boolean

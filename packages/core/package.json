@@ -1,7 +1,6 @@
 {
   "name": "@voxsplit/score-core",
-  "version": "0.1.0-alpha.1",
-  "private": true,
+  "version": "0.1.0-alpha.2",
   "license": "Apache-2.0",
   "type": "module",
   "types": "./dist/index.d.ts",
@@ -16,5 +15,17 @@
     "LICENSE",
     "NOTICE"
   ],
-  "sideEffects": false
+  "sideEffects": false,
+  "description": "MusicXML score editing and notation model in TypeScript",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/choui666/voxsplit-score.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://www.voxsplit.com/developers/score",
+  "publishConfig": {
+    "access": "public",
+    "tag": "alpha",
+    "registry": "https://registry.npmjs.org/"
+  }
 }

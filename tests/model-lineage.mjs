@@ -62,7 +62,13 @@ assert.deepEqual(changed, [
   'History.clear',
   'ScoreDocument.fromXML',
   'ScoreDocument.fromDocument',
+  'ScoreDocument.smartLyricMatch', // Preserve verses and respect tied notes in the active voice.
+  'ScoreDocument.changeMeterRange', // Restore the meter after a one-bar override at the end (studio/systems).
   'ScoreDocument.deleteMeasure', // Retain score headers when deleting bar one.
+  'ScoreDocument.setPitch', // Accidental display follows the active key (studio/systems).
   'ScoreDocument.toggleOrnament',
   'ScoreDocument.replaceOrnament',
+  'ScoreDocument.toggleConnection', // Pair across barlines without crossing voices (browser).
+  'ScoreDocument.setChordMark', // Use the active key for degree labels.
+  'ScoreDocument.toggleChordDegree', // Keep the selected diatonic spelling across key changes.
 ])

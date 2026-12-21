@@ -106,7 +106,7 @@ export default function AdvancedPanel({
     if (document.validate().length) issues.push('存在拍数不符的小节')
     if (document.score.parts.some((part) => !part.visible)) issues.push('有隐藏声部，导出时不会显示')
     if (document.score.parts.some((part) => part.localHiddenMeasures?.length))
-      issues.push('当前版本不渲染旧谱中的局部隐藏规则')
+      issues.push('多声部简谱仅在整行都设置隐藏时收起该声部')
     if (document.score.style.watermark) issues.push('水印已启用')
     if (document.score.parts.some((part) => part.compareNotation)) issues.push('有对照谱视图，导出需确认')
     if (document.allNotes().some((note) => note.chordMark)) issues.push('含和弦标记，导出前确认显示形式')
